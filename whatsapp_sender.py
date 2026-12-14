@@ -2,80 +2,250 @@ import re
 import time
 import config
 
+WHATS_URL = "https://" + "web.whatsapp.com"
 
-def abrir_grupo(page, nome_grupo: str):
-    if "web.whatsapp.com" not in page.url:
-        page.goto("https://web.whatsapp.com")
-    page.wait_for_selector("#pane-side", timeout=120000)
-    time.sleep(1.5)
 
-    busca = page.locator('#side [contenteditable="true"], #side input, #side [role="textbox"]').first
-    busca.wait_for(state="visible", timeout=15000)
-    busca.click()
-    page.keyboard.press("Control+A")
-    page.keyboard.press("Backspace")
-    page.keyboard.insert_text(nome_grupo)
-    time.sleep(2.0)
+def normalizar_nome_conversa(nome: str) -> str:
+    return re.sub(r"\s+", " ", (nome or "")).strip()
 
-    padrao = re.compile(re.escape(nome_grupo), re.IGNORECASE)
-    grupo_el = page.locator("#pane-side span[title]").filter(has_text=padrao).first
-    if grupo_el.count() == 0:
-        grupo_el = page.locator("#pane-side").get_by_text(padrao).first
 
-    grupo_el.wait_for(state="visible", timeout=15000)
-    grupo_el.click()
+def inspecionar_conversa_aberta(page) -> dict:
+    if "web.whatsapp.com" not in (page.url or ""):
+        return {
+            "whatsapp_pronto": False,
+            "aberta": False,
+            "nome": "",
+            "bloqueada": False,
+            "motivo_bloqueio": "",
+        }
 
-    header_selectors = [
-        "#main header span[title]",
-        '#main header span[dir="auto"]',
-        '#main header [data-testid="conversation-info-header"]',
-        "#main header",
+    return page.evaluate("""() => {
+        const paneSide = document.querySelector('#pane-side');
+        if (!paneSide) {
+            return { whatsapp_pronto: false, aberta: false, nome: '', bloqueada: false, motivo_bloqueio: '' };
+        }
+
+        const header = document.querySelector('#main header');
+        if (!header) {
+            return { whatsapp_pronto: true, aberta: false, nome: '', bloqueada: false, motivo_bloqueio: '' };
+        }
+
+        function extrairTexto(el) {
+            if (!el) return '';
+            const clone = el.cloneNode(true);
+            clone.querySelectorAll('img[alt]').forEach(img => {
+                img.replaceWith(img.getAttribute('alt') || '');
+            });
+            return (clone.innerText || clone.textContent || '').replace(/\\s+/g, ' ').trim();
+        }
+
+        function visivel(el) {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0;
+        }
+
+        const hRect = header.getBoundingClientRect();
+        const limiteDireita = hRect.left + (hRect.width * 0.72);
+        let nome = '';
+
+        const elTestId = header.querySelector('[data-testid="conversation-info-header-chat-title"]');
+        if (elTestId && visivel(elTestId)) {
+            nome = extrairTexto(elTestId);
+        }
+
+        if (!nome) {
+            const spansDir = Array.from(header.querySelectorAll('span[dir="auto"]')).filter(el => {
+                if (!visivel(el)) return false;
+                if (el.parentElement && el.parentElement.closest('span[dir="auto"]')) return false;
+                if (el.getBoundingClientRect().left > limiteDireita) return false;
+                return extrairTexto(el).length > 0;
+            });
+            if (spansDir.length > 0) {
+                spansDir.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+                nome = extrairTexto(spansDir[0]);
+            }
+        }
+
+        if (!nome) {
+            const spansTitle = Array.from(header.querySelectorAll('span[title]')).filter(el => {
+                if (!visivel(el)) return false;
+                if (el.getBoundingClientRect().left > limiteDireita) return false;
+                return ((el.getAttribute('title') || '').trim().length > 0 || extrairTexto(el).length > 0);
+            });
+            if (spansTitle.length > 0) {
+                spansTitle.sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top);
+                nome = extrairTexto(spansTitle[0]) || (spansTitle[0].getAttribute('title') || '').trim();
+            }
+        }
+
+        let bloqueada = false;
+        let motivo_bloqueio = '';
+        const main = document.querySelector('#main');
+        if (main) {
+            const rodape = main.querySelector('footer') || main.lastElementChild;
+            const txt = ((rodape ? rodape.innerText : '') || '').toLowerCase();
+            if (
+                txt.includes('somente admins') ||
+                txt.includes('only admins') ||
+                txt.includes('não pode enviar mensagens') ||
+                txt.includes("can't send messages") ||
+                txt.includes('não faz mais parte') ||
+                txt.includes('no longer a participant')
+            ) {
+                bloqueada = true;
+                motivo_bloqueio = (rodape.innerText || '').replace(/\\s+/g, ' ').trim();
+            }
+        }
+
+        return {
+            whatsapp_pronto: true,
+            aberta: Boolean(nome),
+            nome: nome,
+            bloqueada: bloqueada,
+            motivo_bloqueio: motivo_bloqueio
+        };
+    }""")
+
+
+def _localizar_caixa_mensagem(page, timeout_segundos: float = 20.0):
+    seletores = [
+        '#main footer [contenteditable="true"][data-lexical-editor="true"]',
+        '#main footer div[contenteditable="true"][role="textbox"]',
+        '#main footer [contenteditable="true"]',
+        '#main div[contenteditable="true"][aria-placeholder]',
+        '#main div[contenteditable="true"][data-tab]',
+        '#main [contenteditable="true"][role="textbox"]',
+        '#main [contenteditable="true"]',
     ]
-    confirmado = False
-    ultimo_header = ""
     inicio = time.time()
-    while time.time() - inicio < 6.0 and not confirmado:
-        for sel in header_selectors:
+    while time.time() - inicio < timeout_segundos:
+        for sel in seletores:
             loc = page.locator(sel)
-            qtd = min(loc.count(), 4)
-            for i in range(qtd):
+            qtd = loc.count()
+            for i in range(qtd - 1, -1, -1):
                 el = loc.nth(i)
                 try:
-                    txt = (el.get_attribute("title") or el.inner_text() or "").strip()
+                    if el.is_visible() and not el.evaluate("el => !!el.closest('header')"):
+                        return el
                 except Exception:
                     continue
-                if txt:
-                    ultimo_header = txt
-                if txt and padrao.search(txt):
-                    confirmado = True
-                    break
-            if confirmado:
-                break
-        if not confirmado:
-            time.sleep(0.3)
 
-    if not confirmado:
+        info = inspecionar_conversa_aberta(page)
+        if info.get("bloqueada"):
+            raise RuntimeError(
+                f"Grupo bloqueado para envio no WhatsApp ('{info.get('motivo_bloqueio', '')[:90]}')."
+            )
+
+        time.sleep(0.35)
+
+    raise RuntimeError(
+        "Caixa de mensagem não encontrada no WhatsApp Web. "
+        "Verifique se há algum pop-up cobrindo a conversa ou se o grupo permite envio de mensagens."
+    )
+
+
+def tem_caixa_mensagem_visivel(page, timeout_segundos: float = 3.0) -> bool:
+    try:
+        _localizar_caixa_mensagem(page, timeout_segundos=timeout_segundos)
+        return True
+    except Exception:
+        return False
+
+
+def verificar_conversa_travada(page, grupo_esperado: str, timeout_segundos: float = 4.0) -> tuple[bool, str, str]:
+    alvo_norm = normalizar_nome_conversa(grupo_esperado)
+    inicio = time.time()
+    ultimo_nome = ""
+
+    while time.time() - inicio < timeout_segundos:
+        info = inspecionar_conversa_aberta(page)
+        if not info.get("whatsapp_pronto"):
+            time.sleep(0.4)
+            continue
+
+        if not info.get("aberta"):
+            return False, f"Nenhuma conversa está aberta no WhatsApp (esperado: '{grupo_esperado}').", ""
+
+        ultimo_nome = info.get("nome", "")
+        if normalizar_nome_conversa(ultimo_nome) != alvo_norm:
+            return (
+                False,
+                f"A conversa ativa mudou para '{ultimo_nome}' (esperado: '{grupo_esperado}').",
+                ultimo_nome,
+            )
+
+        if info.get("bloqueada"):
+            return (
+                False,
+                f"O grupo '{ultimo_nome}' está bloqueado para envio ('{info.get('motivo_bloqueio', '')[:80]}').",
+                ultimo_nome,
+            )
+
+        if not tem_caixa_mensagem_visivel(page, timeout_segundos=1.5):
+            return (
+                False,
+                f"O campo de mensagem não está visível na conversa '{ultimo_nome}'.",
+                ultimo_nome,
+            )
+
+        return True, "", ultimo_nome
+
+    return False, "O WhatsApp Web não respondeu a tempo para confirmar o grupo aberto.", ultimo_nome
+
+
+def _garantir_mesma_conversa_antes_de_agir(page, grupo_esperado: str | None, em_preview: bool = False):
+    if not grupo_esperado:
+        return
+    info = inspecionar_conversa_aberta(page)
+    alvo_norm = normalizar_nome_conversa(grupo_esperado)
+
+    if info.get("aberta"):
+        atual_norm = normalizar_nome_conversa(info.get("nome", ""))
+        if atual_norm != alvo_norm:
+            raise RuntimeError(
+                f"Envio abortado por segurança: a conversa do WhatsApp mudou para '{info.get('nome')}' "
+                f"(esperado: '{grupo_esperado}')."
+            )
+    elif not em_preview:
         raise RuntimeError(
-            f"Grupo aberto ('{ultimo_header[:60]}') não confere com '{nome_grupo}'. Envio abortado por segurança."
+            f"Envio abortado por segurança: o grupo '{grupo_esperado}' não está mais aberto no WhatsApp Web."
         )
 
-    try:
-        btn_limpar = page.locator(
-            '#side button[aria-label*="Limpar"], #side button[aria-label*="Cancel"], #side span[data-icon="x-alt"]'
-        ).first
-        if btn_limpar.is_visible():
-            btn_limpar.click()
-    except Exception:
-        pass
+
+def _localizar_botao_anexar(page, timeout_segundos: float = 15.0):
+    seletores = [
+        '#main button[aria-label*="Anexar"], #main div[role="button"][aria-label*="Anexar"]',
+        '#main button[title*="Anexar"], #main div[role="button"][title*="Anexar"]',
+        '#main button[aria-label*="Attach"], #main div[role="button"][aria-label*="Attach"]',
+        '#main button[title*="Attach"], #main div[role="button"][title*="Attach"]',
+        '#main footer [data-icon="plus-rounded"], #main footer [data-icon="plus"], #main footer [data-icon="clip"]',
+        '#main [data-icon="plus-rounded"], #main [data-icon="plus"], #main [data-icon="clip"]',
+    ]
+    inicio = time.time()
+    while time.time() - inicio < timeout_segundos:
+        for sel in seletores:
+            loc = page.locator(sel)
+            qtd = loc.count()
+            for i in range(qtd - 1, -1, -1):
+                el = loc.nth(i)
+                try:
+                    valido = el.is_visible() and el.evaluate(
+                        "el => !el.closest('header') && !el.closest('[role=\"row\"]') && !el.closest('[data-id]')"
+                    )
+                    if valido:
+                        return el
+                except Exception:
+                    continue
+        time.sleep(0.35)
+
+    raise RuntimeError("Botão de anexar (+) não encontrado na barra inferior do WhatsApp Web.")
 
 
-def _anexar_e_enviar_lote(page, lote_fotos: list[str]):
-    btn_anexar = page.locator(
-        'footer button[title="Anexar"], footer button[aria-label="Anexar"], '
-        'footer button[aria-label="Attach"], footer [data-icon="plus"], '
-        'footer [data-icon="plus-rounded"], footer [data-icon="clip"]'
-    ).first
-    btn_anexar.wait_for(state="visible", timeout=15000)
+def _anexar_e_enviar_lote(page, lote_fotos: list[str], grupo_esperado: str | None = None):
+    _garantir_mesma_conversa_antes_de_agir(page, grupo_esperado, em_preview=False)
+
+    btn_anexar = _localizar_botao_anexar(page, timeout_segundos=15.0)
     btn_anexar.click()
     time.sleep(0.8)
 
@@ -121,6 +291,8 @@ def _anexar_e_enviar_lote(page, lote_fotos: list[str]):
     else:
         time.sleep(2.5 + min(len(lote_fotos) * 0.25, 4.0))
 
+    _garantir_mesma_conversa_antes_de_agir(page, grupo_esperado, em_preview=True)
+
     try:
         btn_enviar = page.locator(
             '[data-icon="send"], [data-icon="wds-ic-send-filled"], '
@@ -133,9 +305,17 @@ def _anexar_e_enviar_lote(page, lote_fotos: list[str]):
         page.keyboard.press("Enter")
 
 
-def enviar_loja(page, loja: str, data: str, caminhos_fotos: list[str], pausa_segundos: int | None = None):
-    caixa_msg = page.locator('footer [contenteditable="true"], footer [role="textbox"]').last
-    caixa_msg.wait_for(state="visible", timeout=15000)
+def enviar_loja(
+    page,
+    loja: str,
+    data: str,
+    caminhos_fotos: list[str],
+    pausa_segundos: int | None = None,
+    grupo_esperado: str | None = None,
+):
+    _garantir_mesma_conversa_antes_de_agir(page, grupo_esperado, em_preview=False)
+
+    caixa_msg = _localizar_caixa_mensagem(page, timeout_segundos=20.0)
     caixa_msg.click()
     page.keyboard.press("Control+A")
     page.keyboard.press("Backspace")
@@ -151,7 +331,7 @@ def enviar_loja(page, loja: str, data: str, caminhos_fotos: list[str], pausa_seg
     tamanho_lote = 25
     for i in range(0, len(caminhos_fotos), tamanho_lote):
         lote = caminhos_fotos[i:i + tamanho_lote]
-        _anexar_e_enviar_lote(page, lote)
+        _anexar_e_enviar_lote(page, lote, grupo_esperado=grupo_esperado)
         time.sleep(2.0)
 
     pausa = config.PAUSA_ENTRE_LOJAS_SEGUNDOS if pausa_segundos is None else max(1, int(pausa_segundos))

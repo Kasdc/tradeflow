@@ -21,10 +21,10 @@ import updater
 
 HISTORICO_FILE = os.path.join(config.BASE_DIR, "enviados.json")
 PASTAS_ENVIADAS_FILE = os.path.join(config.BASE_DIR, "pastas_enviadas.json")
-FAVORITOS_FILE = os.path.join(config.BASE_DIR, "grupos_favoritos.json")
 REGRAS_NOMES_FILE = os.path.join(config.BASE_DIR, "regras_nomes.json")
 ATUALIZACAO_FILE = os.path.join(config.BASE_DIR, "atualizacao_config.json")
 
+AI_STUDIO_URL = "https://" + "aistudio.google.com/apikey"
 DIAS_RETENCAO_FOTOS = 7
 EXTENSOES_IMAGEM = (".jpg", ".jpeg", ".png", ".webp")
 
@@ -99,19 +99,18 @@ class BrowserWorker:
         except Exception:
             return False
 
-    def garantir_aba_whats(self, grupo: str | None = None):
+    def garantir_aba_whats(self) -> bool:
+        """Garante que a aba do WhatsApp existe. Retorna True se precisou reabrir a aba."""
         def _garantir():
             if not self._contexto_ativo():
                 raise RuntimeError("O navegador foi fechado. Clique em '1. Abrir OneTrade e WhatsApp' novamente.")
             reabriu = False
             if self.page_whats is None or self.page_whats.is_closed():
                 self.page_whats = self.context.new_page()
-                self.page_whats.goto("https://web.whatsapp.com")
+                self.page_whats.goto(whatsapp_sender.WHATS_URL)
                 reabriu = True
-            self.page_whats.bring_to_front()
-            if reabriu and grupo:
-                whatsapp_sender.abrir_grupo(self.page_whats, grupo)
-        return self.run(_garantir)
+            return reabriu
+        return bool(self.run(_garantir))
 
     def abrir_ou_focar(self):
         def _abrir():
@@ -131,13 +130,13 @@ class BrowserWorker:
                 )
 
             if self.page_onetrade is None or self.page_onetrade.is_closed():
-                paginas_abertas = [p for p in self.context.pages if not p.is_closed()]
+                paginas_abertas = [p for p in self.context.pages if not p.is_closed() and p != self.page_whats]
                 self.page_onetrade = paginas_abertas[0] if paginas_abertas else self.context.new_page()
                 self.page_onetrade.goto(config.ONETRADE_URL)
 
             if self.page_whats is None or self.page_whats.is_closed():
                 self.page_whats = self.context.new_page()
-                self.page_whats.goto("https://web.whatsapp.com")
+                self.page_whats.goto(whatsapp_sender.WHATS_URL)
 
             self.page_onetrade.bring_to_front()
 
@@ -181,8 +180,8 @@ class RoboInterface:
         self.revisao_confirmada = False
         self.janela_revisao = None
 
+        self.grupo_ativo_nome = ""
         self.registros_relatorio = []
-        self.grupos_favoritos = self._carregar_favoritos()
         self.regras_nomes = self._carregar_regras_nomes()
 
         self.stats = {
@@ -204,44 +203,6 @@ class RoboInterface:
             self.root.after(600, self.abrir_config_api)
 
     # ---------------- Persistência auxiliar ----------------
-    def _carregar_favoritos(self) -> list[str]:
-        padrao = config.carregar_config_runtime().get("ULTIMO_GRUPO", "notas")
-        if os.path.exists(FAVORITOS_FILE):
-            try:
-                with open(FAVORITOS_FILE, "r", encoding="utf-8") as f:
-                    lista = [g.strip() for g in json.load(f) if isinstance(g, str) and g.strip()]
-                    if lista:
-                        return lista
-            except Exception:
-                pass
-        return [padrao] if padrao else ["notas"]
-
-    def _salvar_favorito(self, grupo: str):
-        grupo = grupo.strip()
-        if not grupo:
-            return
-        if grupo in self.grupos_favoritos:
-            self.grupos_favoritos.remove(grupo)
-        self.grupos_favoritos.insert(0, grupo)
-        self.grupos_favoritos = self.grupos_favoritos[:25]
-        try:
-            config.salvar_json_atomico(FAVORITOS_FILE, self.grupos_favoritos)
-        except Exception:
-            pass
-        self._ui_safe(lambda: self.combo_grupo.configure(values=self.grupos_favoritos))
-
-    def remover_favorito_atual(self):
-        atual = self.var_grupo.get().strip()
-        if atual in self.grupos_favoritos:
-            self.grupos_favoritos.remove(atual)
-            try:
-                config.salvar_json_atomico(FAVORITOS_FILE, self.grupos_favoritos)
-            except Exception:
-                pass
-            self.combo_grupo.configure(values=self.grupos_favoritos)
-            self.var_grupo.set(self.grupos_favoritos[0] if self.grupos_favoritos else "")
-            self._log(f"Grupo '{atual}' removido da lista de favoritos.")
-
     def _carregar_regras_nomes(self) -> list[dict]:
         if os.path.exists(REGRAS_NOMES_FILE):
             try:
@@ -373,23 +334,30 @@ class RoboInterface:
     def _construir_ui(self):
         pad = {"padx": 12, "pady": 5}
 
-        frame_cfg = ttk.LabelFrame(self.root, text="1. Destino, Navegador e Chave API")
+        frame_cfg = ttk.LabelFrame(self.root, text="1. Navegador, Conversa do WhatsApp e Chave API")
         frame_cfg.pack(fill="x", **pad)
 
-        ttk.Label(frame_cfg, text="Grupo WhatsApp:").grid(row=0, column=0, sticky="w", padx=8, pady=8)
-        inicial = self.grupos_favoritos[0] if self.grupos_favoritos else "notas"
-        self.var_grupo = tk.StringVar(value=inicial)
-        self.combo_grupo = ttk.Combobox(frame_cfg, textvariable=self.var_grupo, values=self.grupos_favoritos, width=30)
-        self.combo_grupo.grid(row=0, column=1, sticky="w", padx=4, pady=8)
-
-        ttk.Button(frame_cfg, text="Remover", command=self.remover_favorito_atual).grid(row=0, column=2, padx=3, pady=8)
-
         self.btn_abrir = ttk.Button(frame_cfg, text="1. Abrir OneTrade e WhatsApp", command=self.abrir_navegadores)
-        self.btn_abrir.grid(row=0, column=3, padx=8, pady=8)
+        self.btn_abrir.pack(side="left", padx=(8, 10), pady=8)
 
-        ttk.Button(frame_cfg, text="🔑 Configurar Chave API", command=self.abrir_config_api).grid(row=0, column=4, padx=4, pady=8)
+        ttk.Label(frame_cfg, text="Conversa WhatsApp:").pack(side="left", padx=(2, 4), pady=8)
+        self.lbl_grupo_ativo = ttk.Label(
+            frame_cfg,
+            text="(abra o grupo no WhatsApp Web)",
+            foreground="#6c757d",
+            font=("Segoe UI", 9, "bold"),
+        )
+        self.lbl_grupo_ativo.pack(side="left", padx=(0, 6), pady=8)
+
+        self.btn_ler_grupo = ttk.Button(frame_cfg, text="Ler Conversa", command=self.ler_conversa_aberta_manual)
+        self.btn_ler_grupo.pack(side="left", padx=4, pady=8)
+
         self.lbl_api = ttk.Label(frame_cfg, text="IA: ...", font=("Segoe UI", 8, "bold"))
-        self.lbl_api.grid(row=0, column=5, padx=6, pady=8)
+        self.lbl_api.pack(side="right", padx=(4, 10), pady=8)
+
+        ttk.Button(frame_cfg, text="🔑 Configurar Chave API", command=self.abrir_config_api).pack(
+            side="right", padx=4, pady=8
+        )
 
         frame_opcoes = ttk.LabelFrame(self.root, text="2. Regras de Coleta, Rigor da IA e Fluxo")
         frame_opcoes.pack(fill="x", **pad)
@@ -518,6 +486,105 @@ class RoboInterface:
         self.txt_log = scrolledtext.ScrolledText(frame_log, height=13, state="disabled", font=("Consolas", 9))
         self.txt_log.pack(fill="both", expand=True, padx=8, pady=8)
 
+    # ---------------- Leitura e Trava da Conversa WhatsApp ----------------
+    def _atualizar_label_grupo(self, nome: str, bloqueado: bool = False):
+        self.grupo_ativo_nome = (nome or "").strip()
+        if not self.grupo_ativo_nome:
+            texto = "(abra o grupo no WhatsApp Web)"
+            cor = "#6c757d"
+        else:
+            curto = self.grupo_ativo_nome if len(self.grupo_ativo_nome) <= 32 else self.grupo_ativo_nome[:31] + "…"
+            if bloqueado:
+                texto = f"⛔ {curto}"
+                cor = "#dc3545"
+            else:
+                texto = f"📌 {curto}"
+                cor = "#198754"
+        self._ui_safe(lambda t=texto, c=cor: self.lbl_grupo_ativo.configure(text=t, foreground=c))
+
+    def ler_conversa_aberta_manual(self):
+        if not self.navegador_aberto or not self.browser.verificar_navegador_ativo():
+            messagebox.showinfo(
+                "Navegador Fechado",
+                "Clique primeiro em '1. Abrir OneTrade e WhatsApp' e abra o grupo desejado no WhatsApp Web.",
+            )
+            return
+
+        def _worker():
+            try:
+                reabriu = self.browser.garantir_aba_whats()
+                if reabriu:
+                    self._atualizar_label_grupo("")
+                    self._log("A aba do WhatsApp Web foi reaberta. Aguarde carregar e selecione o grupo.")
+                    return
+                info = self.browser.run(lambda: whatsapp_sender.inspecionar_conversa_aberta(self.browser.page_whats))
+                if not info.get("whatsapp_pronto"):
+                    self._atualizar_label_grupo("")
+                    self._log("WhatsApp Web ainda está carregando ou aguardando login.")
+                elif not info.get("aberta"):
+                    self._atualizar_label_grupo("")
+                    self._log("Nenhuma conversa aberta no momento na aba do WhatsApp Web.")
+                elif info.get("bloqueada"):
+                    self._atualizar_label_grupo(info["nome"], bloqueado=True)
+                    self._log(f"[ATENÇÃO] Conversa '{info['nome']}' está bloqueada para envio.")
+                else:
+                    self._atualizar_label_grupo(info["nome"], bloqueado=False)
+                    self._log(f"Conversa ativa detectada no WhatsApp: '{info['nome']}'")
+            except Exception as e:
+                self._log(f"[ERRO] Não foi possível ler a conversa do WhatsApp: {e}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _garantir_conversa_correta_whats(self, grupo_esperado: str) -> bool:
+        while not (self.stop_requested or self.closing):
+            def _checar():
+                if not self.browser._contexto_ativo():
+                    raise RuntimeError("O navegador foi fechado durante a execução.")
+                if self.browser.page_whats is None or self.browser.page_whats.is_closed():
+                    self.browser.page_whats = self.browser.context.new_page()
+                    self.browser.page_whats.goto(whatsapp_sender.WHATS_URL)
+                    self.browser.page_whats.bring_to_front()
+                    return False, "A aba do WhatsApp Web foi fechada e precisou ser reaberta.", ""
+                self.browser.page_whats.bring_to_front()
+                return whatsapp_sender.verificar_conversa_travada(self.browser.page_whats, grupo_esperado)
+
+            ok, motivo, nome_atual = self.browser.run(_checar)
+            if ok:
+                return True
+
+            self._set_status("Envio travado: volte para o grupo correto no WhatsApp!", "#dc3545")
+            self._log(f"[TRAVA DE SEGURANÇA] {motivo}")
+
+            if self.closing:
+                return False
+
+            ev = threading.Event()
+            decisao = {"repetir": False}
+
+            def _perguntar(atual=nome_atual):
+                atual_txt = f"'{atual}'" if atual else "(nenhuma conversa aberta)"
+                decisao["repetir"] = messagebox.askretrycancel(
+                    "Trava de Segurança - Conversa do WhatsApp",
+                    f"O envio foi pausado automaticamente porque a conversa aberta no WhatsApp mudou.\n\n"
+                    f"Grupo confirmado:  {grupo_esperado}\n"
+                    f"Conversa atual:    {atual_txt}\n\n"
+                    f"Clique novamente no grupo '{grupo_esperado}' lá no WhatsApp Web e clique em 'Repetir' para continuar "
+                    f"(ou em 'Cancelar' para interromper o envio).",
+                    parent=self.root,
+                )
+                ev.set()
+
+            self._ui_safe(_perguntar)
+            ev.wait()
+
+            if not decisao["repetir"] or self.stop_requested or self.closing:
+                self.stop_requested = True
+                return False
+
+            self._set_status("Retomando envio...", "#198754")
+
+        return False
+
     # ---------------- Janelas de Configuração e Atualização ----------------
     def _atualizar_badge_api(self):
         chave = ai_validator.obter_chave_atual()
@@ -552,8 +619,8 @@ class RoboInterface:
 
         ttk.Button(
             frame_tut,
-            text="🌐 Abrir Google AI Studio (https://aistudio.google.com/apikey)",
-            command=lambda: webbrowser.open("https://aistudio.google.com/apikey"),
+            text="🌐 Abrir Google AI Studio (aistudio.google.com/apikey)",
+            command=lambda: webbrowser.open(AI_STUDIO_URL),
         ).pack(anchor="w", padx=10, pady=(0, 10))
 
         frame_key = ttk.LabelFrame(win, text="Sua Chave da API")
@@ -676,7 +743,7 @@ class RoboInterface:
         ttk.Label(
             win,
             text="Use esta tabela para trocar códigos/números de loja apenas na legenda do WhatsApp (ex: 615 → R05).\n"
-                 "Em 'Grupo', deixe * para valer em todos ou informe parte do nome do grupo do cliente.",
+                 "Em 'Grupo', deixe * para valer em qualquer conversa ou digite parte do nome do grupo do cliente.",
             justify="left",
             font=("Segoe UI", 9),
         ).pack(anchor="w", padx=14, pady=(10, 6))
@@ -685,7 +752,7 @@ class RoboInterface:
         frame_add.pack(fill="x", padx=14, pady=4)
 
         ttk.Label(frame_add, text="Grupo (*=todos):").pack(side="left")
-        var_g = tk.StringVar(value=self.var_grupo.get().strip() or "*")
+        var_g = tk.StringVar(value=self.grupo_ativo_nome or "*")
         ttk.Entry(frame_add, textvariable=var_g, width=18).pack(side="left", padx=(4, 10))
 
         ttk.Label(frame_add, text="De:").pack(side="left")
@@ -747,10 +814,12 @@ class RoboInterface:
         lbl_resultado = ttk.Label(frame_prev, text="", font=("Segoe UI", 9, "bold"), foreground="#198754")
 
         def _atualizar_preview(*_args):
-            res = self._aplicar_regras_nome(var_teste.get(), self.var_grupo.get().strip())
+            grupo_ref = self.grupo_ativo_nome or var_g.get().strip()
+            res = self._aplicar_regras_nome(var_teste.get(), grupo_ref)
             lbl_resultado.configure(text=f"Saída no WhatsApp: {res}")
 
         var_teste.trace_add("write", _atualizar_preview)
+        var_g.trace_add("write", _atualizar_preview)
         ttk.Entry(frame_prev, textvariable=var_teste, width=42).pack(side="left", padx=8, pady=8)
         lbl_resultado.pack(side="left", padx=8, pady=8)
         _atualizar_preview()
@@ -1038,9 +1107,18 @@ class RoboInterface:
             try:
                 self.browser.abrir_ou_focar()
                 self.navegador_aberto = True
+                try:
+                    info = self.browser.run(lambda: whatsapp_sender.inspecionar_conversa_aberta(self.browser.page_whats))
+                    if info.get("aberta"):
+                        self._atualizar_label_grupo(info["nome"], bloqueado=bool(info.get("bloqueada")))
+                except Exception:
+                    pass
                 self._ui_safe(lambda: self.btn_iniciar.configure(state="normal"))
-                self._set_status("Aplique o filtro no OneTrade e clique em Iniciar", "#198754")
-                self._log("Navegador pronto! Vá à Página 1 do filtro no OneTrade e clique em '2. Iniciar / Retomar'.")
+                self._set_status("Filtre o OneTrade, abra o grupo no WhatsApp e clique em Iniciar", "#198754")
+                self._log(
+                    "Navegador pronto! 1) Filtre a Página 1 no OneTrade; "
+                    "2) Deixe o grupo desejado aberto no WhatsApp Web; 3) Clique em '2. Iniciar / Retomar'."
+                )
             except Exception as e:
                 self._set_status("Erro ao abrir navegador", "#dc3545")
                 self._log(f"[ERRO] Falha ao abrir navegador: {e}")
@@ -1050,23 +1128,36 @@ class RoboInterface:
 
         threading.Thread(target=_task, daemon=True).start()
 
+    def _disparar_execucao(self, opcoes: dict):
+        self.running = True
+        self.paused = False
+        self.stop_requested = False
+
+        self.btn_abrir.configure(state="disabled")
+        self.btn_iniciar.configure(state="disabled")
+        self.btn_ler_grupo.configure(state="disabled")
+        self.btn_limpar_hist.configure(state="disabled")
+        self.btn_apagar_enviadas.configure(state="disabled")
+        self.btn_pausar.configure(state="normal", text="Pausar")
+        self.btn_parar.configure(state="normal")
+        self._set_status("Simulando..." if opcoes["simulacao"] else f"Executando -> {opcoes['grupo'][:28]}", "#198754")
+
+        threading.Thread(target=self._fluxo_envio, args=(opcoes,), daemon=True).start()
+
     def iniciar_envio(self):
-        simulacao = bool(self.var_simulacao.get())
-        grupo = self.var_grupo.get().strip()
-        if not simulacao and not grupo:
-            messagebox.showwarning("Atenção", "Digite ou selecione o grupo do WhatsApp antes de iniciar.")
+        if self.running:
             return
+
         if not self.navegador_aberto or not self.browser.verificar_navegador_ativo():
             self.navegador_aberto = False
             self.btn_iniciar.configure(state="disabled")
+            self._atualizar_label_grupo("")
             self._set_status("Navegador fechado — clique em 1. Abrir", "#fd7e14")
             messagebox.showwarning(
                 "Navegador Fechado",
                 "A janela do navegador do TradeFlow foi fechada.\n\n"
-                "Clique novamente em '1. Abrir OneTrade e WhatsApp', aplique o filtro no OneTrade e depois clique em '2. Iniciar / Retomar'.",
+                "Clique em '1. Abrir OneTrade e WhatsApp', aplique o filtro no OneTrade, abra o grupo no WhatsApp e clique em '2. Iniciar / Retomar'.",
             )
-            return
-        if self.running:
             return
 
         tipos_ativos = set()
@@ -1095,16 +1186,13 @@ class RoboInterface:
             max_pag = 0
             self.var_max_pag.set(0)
 
+        simulacao = bool(self.var_simulacao.get())
         usar_ia = bool(self.var_usar_ia.get())
         revisar_antes = bool(self.var_revisar_antes.get()) and not simulacao
         nivel_rigor = self.var_rigor.get()
 
-        if grupo:
-            self._salvar_favorito(grupo)
-            self._salvar_config_basica(grupo, pausa_seg)
-
-        opcoes = {
-            "grupo": grupo or "SIMULACAO",
+        opcoes_base = {
+            "grupo": "SIMULACAO",
             "simulacao": simulacao,
             "revisar_antes": revisar_antes,
             "usar_ia": usar_ia,
@@ -1114,19 +1202,135 @@ class RoboInterface:
             "max_pag": max_pag,
         }
 
-        self.running = True
-        self.paused = False
-        self.stop_requested = False
-
-        self.btn_abrir.configure(state="disabled")
         self.btn_iniciar.configure(state="disabled")
-        self.btn_limpar_hist.configure(state="disabled")
-        self.btn_apagar_enviadas.configure(state="disabled")
-        self.btn_pausar.configure(state="normal", text="Pausar")
-        self.btn_parar.configure(state="normal")
-        self._set_status("Simulando..." if simulacao else "Executando...", "#198754")
+        self.btn_abrir.configure(state="disabled")
+        self._set_status("Verificando conversa aberta no WhatsApp...", "#0a58ca")
 
-        threading.Thread(target=self._fluxo_envio, args=(opcoes,), daemon=True).start()
+        def _validar_conversa_worker():
+            try:
+                if simulacao:
+                    nome_sim = "SIMULACAO"
+                    try:
+                        if self.browser.page_whats and not self.browser.page_whats.is_closed():
+                            info_s = self.browser.run(
+                                lambda: whatsapp_sender.inspecionar_conversa_aberta(self.browser.page_whats),
+                                timeout=4.0,
+                            )
+                            if info_s.get("aberta"):
+                                nome_sim = info_s["nome"]
+                                self._atualizar_label_grupo(nome_sim)
+                    except Exception:
+                        pass
+                    opcoes_base["grupo"] = nome_sim
+                    self._ui_safe(lambda: self._disparar_execucao(opcoes_base))
+                    return
+
+                reabriu = self.browser.garantir_aba_whats()
+                if reabriu:
+                    self.browser.run(lambda: self.browser.page_whats.bring_to_front())
+                    def _aviso_reabriu():
+                        self._atualizar_label_grupo("")
+                        self.btn_iniciar.configure(state="normal")
+                        self.btn_abrir.configure(state="normal")
+                        self._set_status("Selecione o grupo na aba do WhatsApp", "#fd7e14")
+                        messagebox.showinfo(
+                            "Aba do WhatsApp Reaberta",
+                            "A aba do WhatsApp Web estava fechada e foi reaberta agora.\n\n"
+                            "Aguarde ela carregar, clique no grupo desejado e clique em '2. Iniciar / Retomar'.",
+                        )
+                    self._ui_safe(_aviso_reabriu)
+                    return
+
+                def _inspecionar():
+                    info_w = whatsapp_sender.inspecionar_conversa_aberta(self.browser.page_whats)
+                    caixa_w = False
+                    if info_w.get("aberta") and not info_w.get("bloqueada"):
+                        caixa_w = whatsapp_sender.tem_caixa_mensagem_visivel(self.browser.page_whats, timeout_segundos=3.5)
+                    else:
+                        self.browser.page_whats.bring_to_front()
+                    return info_w, caixa_w
+
+                info, caixa_ok = self.browser.run(_inspecionar)
+
+                def _confirmar_na_ui():
+                    if not info.get("whatsapp_pronto"):
+                        self._atualizar_label_grupo("")
+                        self.btn_iniciar.configure(state="normal")
+                        self.btn_abrir.configure(state="normal")
+                        self._set_status("Aguardando carregamento do WhatsApp Web", "#fd7e14")
+                        messagebox.showwarning(
+                            "WhatsApp Web Carregando",
+                            "O WhatsApp Web ainda não terminou de carregar (ou aguarda leitura do QR Code).\n\n"
+                            "Conclua o login, clique no grupo desejado e tente novamente.",
+                        )
+                        return
+
+                    if not info.get("aberta"):
+                        self._atualizar_label_grupo("")
+                        self.btn_iniciar.configure(state="normal")
+                        self.btn_abrir.configure(state="normal")
+                        self._set_status("Abra o grupo desejado no WhatsApp Web", "#fd7e14")
+                        messagebox.showwarning(
+                            "Selecione o Grupo no WhatsApp",
+                            "Nenhuma conversa está aberta na aba do WhatsApp Web.\n\n"
+                            "Clique no grupo desejado lá no WhatsApp Web (igual ao filtro do OneTrade) e depois clique em '2. Iniciar / Retomar'.",
+                        )
+                        return
+
+                    nome_grupo = info["nome"]
+                    if info.get("bloqueada"):
+                        self._atualizar_label_grupo(nome_grupo, bloqueado=True)
+                        self.btn_iniciar.configure(state="normal")
+                        self.btn_abrir.configure(state="normal")
+                        self._set_status("Grupo bloqueado para envio", "#dc3545")
+                        messagebox.showerror(
+                            "Grupo Bloqueado para Envio",
+                            f"A conversa aberta ('{nome_grupo}') não permite envio de mensagens:\n\n"
+                            f"\"{info.get('motivo_bloqueio', '')}\"\n\n"
+                            "Selecione o grupo correto no WhatsApp Web e tente novamente.",
+                        )
+                        return
+
+                    if not caixa_ok:
+                        self._atualizar_label_grupo(nome_grupo, bloqueado=True)
+                        self.btn_iniciar.configure(state="normal")
+                        self.btn_abrir.configure(state="normal")
+                        self._set_status("Caixa de mensagem indisponível", "#dc3545")
+                        messagebox.showwarning(
+                            "Caixa de Mensagem Indisponível",
+                            f"A conversa '{nome_grupo}' está aberta, mas o campo de digitar mensagem não foi encontrado.\n\n"
+                            "Feche eventuais pop-ups no WhatsApp Web e tente novamente.",
+                        )
+                        return
+
+                    self._atualizar_label_grupo(nome_grupo, bloqueado=False)
+                    confirmado = messagebox.askyesno(
+                        "Confirmar Grupo de Destino",
+                        f"Enviar as lojas filtradas do OneTrade para esta conversa aberta no WhatsApp?\n\n"
+                        f"📌  {nome_grupo}\n\n"
+                        "(Mantenha essa conversa aberta no WhatsApp até o fim do envio.)",
+                    )
+                    if not confirmado:
+                        self.btn_iniciar.configure(state="normal")
+                        self.btn_abrir.configure(state="normal")
+                        self._set_status("Envio cancelado na confirmação", "#fd7e14")
+                        return
+
+                    self._salvar_config_basica(nome_grupo, pausa_seg)
+                    opcoes_base["grupo"] = nome_grupo
+                    self._disparar_execucao(opcoes_base)
+
+                self._ui_safe(_confirmar_na_ui)
+
+            except Exception as e:
+                def _erro_ini(err=str(e)):
+                    self.btn_iniciar.configure(state="normal")
+                    self.btn_abrir.configure(state="normal")
+                    self._set_status("Erro ao validar WhatsApp", "#dc3545")
+                    messagebox.showerror("Erro ao Validar WhatsApp", err)
+                self._ui_safe(_erro_ini)
+
+        threading.Thread(target=_validar_conversa_worker, daemon=True).start()
 
     def alternar_pausa(self):
         if not self.running:
@@ -1212,6 +1416,13 @@ class RoboInterface:
         return [os.path.join(pasta, f) for f in arquivos]
 
     # ---------------- Extração OneTrade ----------------
+    def _focar_aba_onetrade(self):
+        def _focus():
+            if self.browser.page_onetrade is None or self.browser.page_onetrade.is_closed():
+                raise RuntimeError("A aba do OneTrade foi fechada. Clique em '1. Abrir OneTrade e WhatsApp' novamente.")
+            self.browser.page_onetrade.bring_to_front()
+        self.browser.run(_focus)
+
     def _extrair_cards_pagina(self) -> list[dict]:
         def _eval():
             page = self.browser.page_onetrade
@@ -1302,6 +1513,7 @@ class RoboInterface:
         return self.browser.run(_next)
 
     def _coletar_todas_paginas(self, max_pag: int) -> list[dict]:
+        self._focar_aba_onetrade()
         todos = []
         urls_vistas = set()
         pagina = 1
@@ -1339,14 +1551,16 @@ class RoboInterface:
 
     # ---------------- Fluxo Principal ----------------
     def _enviar_uma_loja_whats(self, grupo: str, loja: str, data_curta: str, pasta_loja: str, fotos: list[str], pausa_seg: int, historico: set) -> bool:
+        if not self._garantir_conversa_correta_whats(grupo):
+            return False
+
         nome_legenda = self._aplicar_regras_nome(loja, grupo)
         if nome_legenda != loja:
             self._log(f"   [DE -> PARA] '{loja}' => '{nome_legenda}'")
 
-        self.browser.garantir_aba_whats(grupo)
         self.browser.run(
-            lambda l=nome_legenda, d=data_curta, imgs=list(fotos), p=pausa_seg: whatsapp_sender.enviar_loja(
-                self.browser.page_whats, l, d, imgs, pausa_segundos=p
+            lambda l=nome_legenda, d=data_curta, imgs=list(fotos), p=pausa_seg, g=grupo: whatsapp_sender.enviar_loja(
+                self.browser.page_whats, l, d, imgs, pausa_segundos=p, grupo_esperado=g
             )
         )
         chave = f"{grupo} | {loja} | {data_curta}"
@@ -1374,7 +1588,7 @@ class RoboInterface:
 
             historico = self._carregar_historico()
             self._log(
-                f"Iniciando coleta (Tipos={','.join(sorted(tipos_ativos))} | "
+                f"Iniciando coleta (Destino='{grupo}' | Tipos={','.join(sorted(tipos_ativos))} | "
                 f"IA={'ON/' + nivel_rigor if usar_ia else 'OFF'} | Modo={modo_str})..."
             )
             cards = self._coletar_todas_paginas(max_pag)
@@ -1403,11 +1617,6 @@ class RoboInterface:
             if not lojas:
                 self._log("Nenhuma loja válida encontrada para os critérios selecionados.")
                 return
-
-            if not simulacao and not revisar_antes:
-                self._log(f"Abrindo grupo '{grupo}' no WhatsApp Web...")
-                self.browser.garantir_aba_whats()
-                self.browser.run(lambda: whatsapp_sender.abrir_grupo(self.browser.page_whats, grupo))
 
             total_aprov = 0
             total_reprov = 0
@@ -1496,7 +1705,9 @@ class RoboInterface:
                     if not aprovadas_loja:
                         self._log(f"   -> Nenhuma foto aprovada para {loja}. Pulando envio.")
                         continue
-                    self._enviar_uma_loja_whats(grupo, loja, data_curta, pasta_aprov, aprovadas_loja, pausa_seg, historico)
+                    enviou = self._enviar_uma_loja_whats(grupo, loja, data_curta, pasta_aprov, aprovadas_loja, pausa_seg, historico)
+                    if not enviou:
+                        break
                     total_env += 1
                     self._atualizar_stats(enviadas=total_env)
                     self._log(f"   -> Enviada no WhatsApp ({len(aprovadas_loja)} foto(s)).")
@@ -1517,10 +1728,8 @@ class RoboInterface:
                     self._log("Envio cancelado após revisão manual. As fotos continuam separadas nas pastas.")
                     return
 
-                self._set_status("Enviando lojas revisadas...", "#198754")
-                self._log(f"Revisão confirmada! Abrindo grupo '{grupo}' no WhatsApp Web...")
-                self.browser.garantir_aba_whats()
-                self.browser.run(lambda: whatsapp_sender.abrir_grupo(self.browser.page_whats, grupo))
+                self._set_status(f"Enviando lojas revisadas -> {grupo[:28]}...", "#198754")
+                self._log(f"Revisão confirmada! Verificando grupo '{grupo}' no WhatsApp Web...")
 
                 for loja, data_curta, pasta_aprov in fila_pos_revisao:
                     if not self._aguardar_se_pausado():
@@ -1530,7 +1739,9 @@ class RoboInterface:
                         self._log(f"[PULADA PÓS-REVISÃO] {loja} ({data_curta}) ficou sem fotos em Aprovadas.")
                         continue
                     self._log(f"Enviando pós-revisão: {loja} ({data_curta}) - {len(fotos_finais)} foto(s)")
-                    self._enviar_uma_loja_whats(grupo, loja, data_curta, pasta_aprov, fotos_finais, pausa_seg, historico)
+                    enviou = self._enviar_uma_loja_whats(grupo, loja, data_curta, pasta_aprov, fotos_finais, pausa_seg, historico)
+                    if not enviou:
+                        break
                     total_env += 1
                     self._atualizar_stats(enviadas=total_env)
                     self._log(f"   -> Enviada com sucesso ({len(fotos_finais)} foto(s)).")
@@ -1551,6 +1762,7 @@ class RoboInterface:
             self.paused = False
             self._ui_safe(lambda: self.btn_abrir.configure(state="normal"))
             self._ui_safe(lambda: self.btn_iniciar.configure(state="normal"))
+            self._ui_safe(lambda: self.btn_ler_grupo.configure(state="normal"))
             self._ui_safe(lambda: self.btn_limpar_hist.configure(state="normal"))
             self._ui_safe(lambda: self.btn_apagar_enviadas.configure(state="normal"))
             self._ui_safe(lambda: self.btn_pausar.configure(state="disabled", text="Pausar"))
