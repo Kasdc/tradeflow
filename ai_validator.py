@@ -7,6 +7,7 @@ import requests
 import config
 
 CRITERIOS_FILE = os.path.join(config.BASE_DIR, "criterios_ia.json")
+GEMINI_API_BASE = "https://" + "generativelanguage.googleapis.com"
 
 PRESETS_RIGOR = {
     "Flexível": {
@@ -18,8 +19,9 @@ PRESETS_RIGOR = {
             "Na dúvida, sempre APROVE."
         ),
         "execucao": (
-            "Analise esta foto de execução em supermercado (Antes/Depois/Gôndola). "
-            "Seja MUITO TOLERANTE: aprove fotos com iluminação fraca, corredor apertado, leve desfoque, prateleira vazia ou caixas no chão. "
+            "Analise esta foto de execução em supermercado (Antes, Depois/Após, Gôndola, Ilha, Ponta de Gôndola ou Display). "
+            "Seja MUITO TOLERANTE: aprove fotos de Antes ou Depois/Após mesmo com iluminação fraca, corredor apertado, "
+            "ângulo inclinado, leve desfoque, prateleira parcialmente vazia, reposição em andamento, caixas de apoio ou materiais promocionais/cartazes. "
             "Reprove APENAS se for imagem toda preta/branca, borrão extremo indecifrável ou foto acidental sem relação com loja (chão, teto, bolso, selfie). "
             "Na dúvida, sempre APROVE."
         ),
@@ -32,8 +34,10 @@ PRESETS_RIGOR = {
             "Na dúvida, APROVE."
         ),
         "execucao": (
-            "Analise esta foto de execução em supermercado (Antes/Depois/Gôndola). "
-            "Seja TOLERANTE: aprove fotos com iluminação fraca, corredor apertado, leve desfoque, gôndola parcialmente vazia (comum no 'Antes') ou caixas/estoque de apoio. "
+            "Analise esta foto de execução em supermercado (Antes, Depois/Após, Gôndola, Ilha, Ponta de Gôndola ou Display). "
+            "Seja TOLERANTE e ACEITE normalmente fotos de 'Depois / Após' (gôndola abastecida/organizada, ponta de gôndola, "
+            "ilha promocional, ponto extra/display, frente de caixa ou precificação) e de 'Antes' (inclusive com gôndola parcialmente vazia). "
+            "Aprove também fotos com iluminação fraca, corredor apertado, leve desfoque, ângulo inclinado ou caixas/estoque de apoio. "
             "Reprove APENAS erros grosseiros: imagem toda preta/branca, borrão extremo onde não se distingue produtos, foto acidental (chão, teto, bolso, parede vazia) ou selfie. "
             "Na dúvida, APROVE."
         ),
@@ -45,9 +49,10 @@ PRESETS_RIGOR = {
             "Reprove se houver reflexo forte cobrindo os dados, foto muito tremida/borrada que impeça a leitura, muito escura, ou se não for um relatório de giro/estoque."
         ),
         "execucao": (
-            "Analise esta foto de execução em supermercado (Antes/Depois/Gôndola). "
-            "Aprove APENAS se os produtos e a gôndola estiverem bem enquadrados, nítidos e com iluminação adequada para apresentação ao cliente. "
-            "Reprove se estiver borrada, tremida, muito escura, mal enquadrada, com obstruções bloqueando a gôndola ou sem mostrar claramente os produtos."
+            "Analise esta foto de execução em supermercado (Antes, Depois/Após, Gôndola, Ilha, Ponta de Gôndola ou Display). "
+            "Aceite fotos de 'Depois / Após' que mostrem claramente os produtos expostos/abastecidos (gôndola, ponta, ilha ou display) "
+            "e fotos de 'Antes' da área de exposição, desde que estejam nítidas, bem enquadradas e com iluminação adequada para apresentação ao cliente. "
+            "Reprove se estiver borrada, tremida, muito escura, mal enquadrada, com obstruções bloqueando a exposição ou sem mostrar claramente o ponto de venda."
         ),
     },
 }
@@ -105,7 +110,7 @@ def carregar_criterios(nivel: str | None = None) -> dict:
     salvos = carregar_criterios_salvos()
     nivel_efetivo = nivel or salvos["nivel"]
 
-    if nivel_efetivo in ("Personalizado", "Padrão da Equipe"):
+    if nivel_efetivo == "Personalizado":
         return {"giro": salvos["giro"], "execucao": salvos["execucao"]}
     if nivel_efetivo in PRESETS_RIGOR:
         return dict(PRESETS_RIGOR[nivel_efetivo])
@@ -124,11 +129,14 @@ def salvar_criterios(giro: str, execucao: str, nivel: str = "Personalizado"):
 def salvar_nivel_rigor(nivel: str):
     salvos = carregar_criterios_salvos()
     salvos["nivel"] = nivel
+    if nivel in PRESETS_RIGOR:
+        salvos["giro"] = PRESETS_RIGOR[nivel]["giro"]
+        salvos["execucao"] = PRESETS_RIGOR[nivel]["execucao"]
     config.salvar_json_atomico(CRITERIOS_FILE, salvos)
 
 
 def _testar_modelo(chave: str, versao: str, modelo: str) -> bool:
-    url = f"https://generativelanguage.googleapis.com/{versao}/models/{modelo}:generateContent"
+    url = f"{GEMINI_API_BASE}/{versao}/models/{modelo}:generateContent"
     headers = {"Content-Type": "application/json", "x-goog-api-key": chave}
     payload = {"contents": [{"parts": [{"text": "Responda apenas: OK"}]}]}
     try:
@@ -150,7 +158,7 @@ def _resolver_endpoint(chave: str, forcar: bool = False) -> tuple[str | None, st
 
     for versao in ("v1beta", "v1"):
         try:
-            url_lista = f"https://generativelanguage.googleapis.com/{versao}/models"
+            url_lista = f"{GEMINI_API_BASE}/{versao}/models"
             r = requests.get(url_lista, headers=headers, timeout=15)
             ultimo_status = r.status_code
             if r.status_code != 200:
@@ -163,7 +171,6 @@ def _resolver_endpoint(chave: str, forcar: bool = False) -> tuple[str | None, st
             ]
             nomes_validos = [n for n in nomes if not any(b in n.lower() for b in bloqueados)]
 
-            # 1. Prioridade maxima: Flash Lite (maior cota gratuita: ~500 RPD / 15 RPM)
             for ordem in ("gemini-flash-lite-latest", "gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.0-flash-lite"):
                 if ordem in nomes_validos and (versao, ordem) not in candidatos:
                     candidatos.append((versao, ordem))
@@ -171,7 +178,6 @@ def _resolver_endpoint(chave: str, forcar: bool = False) -> tuple[str | None, st
                 if "flash-lite" in n.lower() and (versao, n) not in candidatos:
                     candidatos.append((versao, n))
 
-            # 2. Fallback: demais modelos Flash/Gemini
             for ordem in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-flash-latest", "gemini-1.5-flash"):
                 if ordem in nomes_validos and (versao, ordem) not in candidatos:
                     candidatos.append((versao, ordem))
@@ -183,7 +189,7 @@ def _resolver_endpoint(chave: str, forcar: bool = False) -> tuple[str | None, st
 
     for versao, modelo in candidatos:
         if _testar_modelo(chave, versao, modelo):
-            _ENDPOINT_CACHE = f"https://generativelanguage.googleapis.com/{versao}/models/{modelo}:generateContent"
+            _ENDPOINT_CACHE = f"{GEMINI_API_BASE}/{versao}/models/{modelo}:generateContent"
             _INFO_CACHE = f"{versao}/{modelo}"
             _CHAVE_CACHE = chave
             return _ENDPOINT_CACHE, _INFO_CACHE
@@ -264,8 +270,16 @@ def analisar_foto(caminho_imagem: str, tipo: str, nivel_rigor: str | None = None
     criterios = criterios_override if criterios_override else carregar_criterios(nivel_rigor)
     regra = criterios["giro"] if tipo == "GIRO" else criterios["execucao"]
 
+    contextos_tipo = {
+        "GIRO": "Tipo da foto: RELATÓRIO DE GIRO / ESTOQUE.",
+        "ANTES": "Tipo da foto: ANTES da execução na loja.",
+        "APOS": "Tipo da foto: DEPOIS / APÓS a execução na loja (deve ser ACEITA se mostrar a exposição, reposição ou ponto de venda realizado).",
+        "OUTRO": "Tipo da foto: EXECUÇÃO / PONTO DE VENDA na loja.",
+    }
+    contexto = contextos_tipo.get(tipo, contextos_tipo["OUTRO"])
+
     prompt = (
-        f"{regra}\n\n"
+        f"{contexto}\n{regra}\n\n"
         'Responda OBRIGATORIAMENTE apenas em JSON válido neste formato exato: '
         '{"aprovada": true, "motivo": "explicacao curta em portugues"}'
     )

@@ -106,7 +106,7 @@ class BrowserWorker:
             reabriu = False
             if self.page_whats is None or self.page_whats.is_closed():
                 self.page_whats = self.context.new_page()
-                self.page_whats.goto("[https://web.whatsapp.com](https://web.whatsapp.com)")
+                self.page_whats.goto("https://web.whatsapp.com")
                 reabriu = True
             self.page_whats.bring_to_front()
             if reabriu and grupo:
@@ -137,7 +137,7 @@ class BrowserWorker:
 
             if self.page_whats is None or self.page_whats.is_closed():
                 self.page_whats = self.context.new_page()
-                self.page_whats.goto("[https://web.whatsapp.com](https://web.whatsapp.com)")
+                self.page_whats.goto("https://web.whatsapp.com")
 
             self.page_onetrade.bring_to_front()
 
@@ -552,8 +552,8 @@ class RoboInterface:
 
         ttk.Button(
             frame_tut,
-            text="🌐 Abrir Google AI Studio ([aistudio.google.com/apikey](https://aistudio.google.com/apikey))",
-            command=lambda: webbrowser.open("[https://aistudio.google.com/apikey](https://aistudio.google.com/apikey)"),
+            text="🌐 Abrir Google AI Studio (https://aistudio.google.com/apikey)",
+            command=lambda: webbrowser.open("https://aistudio.google.com/apikey"),
         ).pack(anchor="w", padx=10, pady=(0, 10))
 
         frame_key = ttk.LabelFrame(win, text="Sua Chave da API")
