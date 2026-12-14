@@ -242,6 +242,56 @@ def _localizar_botao_anexar(page, timeout_segundos: float = 15.0):
     raise RuntimeError("Botão de anexar (+) não encontrado na barra inferior do WhatsApp Web.")
 
 
+def _aguardar_mensagens_entregues(page, timeout_segundos: float = 45.0):
+    """Aguarda o preview fechar e todos os ícones de relógio/upload sumirem das mensagens enviadas."""
+    inicio = time.time()
+    estavel = 0
+    time.sleep(0.6)
+
+    while time.time() - inicio < timeout_segundos:
+        try:
+            pendente = page.evaluate("""() => {
+                const preview = document.querySelector(
+                    '[data-testid="media-preview"], [data-testid="attachment-preview"], [data-testid="media-caption-input"]'
+                );
+                if (preview) {
+                    const r = preview.getBoundingClientRect();
+                    if (r.width > 0 && r.height > 0) return true;
+                }
+
+                const main = document.querySelector('#main');
+                if (!main) return false;
+
+                const bolhas = Array.from(main.querySelectorAll('.message-out, [data-testid="msg-container"]')).slice(-30);
+                const escopo = bolhas.length > 0 ? bolhas : [main];
+
+                for (const container of escopo) {
+                    const relogios = container.querySelectorAll(
+                        '[data-icon="msg-time"], [data-icon="status-time"], [data-icon="pending"], ' +
+                        '[data-testid="msg-time"], [data-testid="media-state-pending"], ' +
+                        '[aria-label="Pendente"], [aria-label="Pending"], ' +
+                        '[aria-label*="Cancelar upload"], [aria-label*="Cancel upload"], ' +
+                        '[role="progressbar"], progress'
+                    );
+                    for (const el of relogios) {
+                        if (el.closest('header') || el.closest('footer')) continue;
+                        const r = el.getBoundingClientRect();
+                        if (r.width > 0 && r.height > 0) return true;
+                    }
+                }
+                return false;
+            }""")
+            if not pendente:
+                estavel += 1
+                if estavel >= 2:
+                    return
+            else:
+                estavel = 0
+        except Exception:
+            pass
+        time.sleep(0.45)
+
+
 def _anexar_e_enviar_lote(page, lote_fotos: list[str], grupo_esperado: str | None = None):
     _garantir_mesma_conversa_antes_de_agir(page, grupo_esperado, em_preview=False)
 
@@ -325,13 +375,14 @@ def enviar_loja(
     page.keyboard.up("Shift")
     page.keyboard.insert_text(data)
     page.keyboard.press("Enter")
-    time.sleep(1.0)
+    _aguardar_mensagens_entregues(page, timeout_segundos=15.0)
 
     tamanho_lote = 25
     for i in range(0, len(caminhos_fotos), tamanho_lote):
         lote = caminhos_fotos[i:i + tamanho_lote]
         _anexar_e_enviar_lote(page, lote, grupo_esperado=grupo_esperado)
-        time.sleep(1.5)
+        _aguardar_mensagens_entregues(page, timeout_segundos=45.0)
+        time.sleep(0.6)
 
     pausa = config.PAUSA_ENTRE_LOJAS_SEGUNDOS if pausa_segundos is None else max(1, int(pausa_segundos))
     time.sleep(pausa)

@@ -525,11 +525,18 @@ class RoboInterface:
         self.txt_log.pack(fill="both", expand=True, padx=8, pady=8)
 
     # ---------------- Painel de Fila e Histórico Persistente ----------------
+    @staticmethod
+    def _chave_data_ordenacao(data_str: str) -> tuple:
+        partes = (data_str or "").strip().split("/")
+        if len(partes) == 3 and all(p.isdigit() for p in partes):
+            return (int(partes[2]), int(partes[1]), int(partes[0]))
+        return (0, 0, 0)
+
     def abrir_fila_historico(self):
         win = tk.Toplevel(self.root)
         win.title("Fila Atual e Histórico Persistente")
-        win.geometry("780x520")
-        win.minsize(680, 440)
+        win.geometry("800x530")
+        win.minsize(690, 440)
         win.transient(self.root)
 
         nb = ttk.Notebook(win)
@@ -557,16 +564,20 @@ class RoboInterface:
         cb_filtro.pack(side="right")
 
         cols_f = ("status", "loja", "data", "fotos", "grupo")
+        titulos_f = {
+            "status": "Status",
+            "loja": "Loja",
+            "data": "Data",
+            "fotos": "Fotos",
+            "grupo": "Grupo",
+        }
+        sort_f = {"col": None, "desc": False}
+
         tree_f = ttk.Treeview(tab_fila, columns=cols_f, show="headings", height=13)
-        tree_f.heading("status", text="Status")
-        tree_f.heading("loja", text="Loja")
-        tree_f.heading("data", text="Data")
-        tree_f.heading("fotos", text="Fotos")
-        tree_f.heading("grupo", text="Grupo")
-        tree_f.column("status", width=110, anchor="center")
+        tree_f.column("status", width=115, anchor="center")
         tree_f.column("loja", width=270)
-        tree_f.column("data", width=95, anchor="center")
-        tree_f.column("fotos", width=65, anchor="center")
+        tree_f.column("data", width=100, anchor="center")
+        tree_f.column("fotos", width=70, anchor="center")
         tree_f.column("grupo", width=180)
 
         sb_f = ttk.Scrollbar(tab_fila, orient="vertical", command=tree_f.yview)
@@ -577,7 +588,21 @@ class RoboInterface:
         barra_f = ttk.Frame(win)
         barra_f.pack(fill="x", padx=12, pady=(0, 10))
 
+        def _atualizar_headers_f():
+            for c in cols_f:
+                seta = (" ▼" if sort_f["desc"] else " ▲") if sort_f["col"] == c else ""
+                tree_f.heading(c, text=f"{titulos_f[c]}{seta}", command=lambda col=c: _ordenar_f(col))
+
+        def _ordenar_f(col: str):
+            if sort_f["col"] == col:
+                sort_f["desc"] = not sort_f["desc"]
+            else:
+                sort_f["col"] = col
+                sort_f["desc"] = (col in ("data", "fotos"))
+            _render_fila()
+
         def _render_fila(*_args):
+            _atualizar_headers_f()
             for it in tree_f.get_children():
                 tree_f.delete(it)
             fila = self._carregar_fila()
@@ -589,6 +614,8 @@ class RoboInterface:
                 text=f"Total: {len(itens)}  |  ⏳ Pendentes: {pend}  |  ✅ Enviadas: {env}"
                 + (f"   (Salvo em {fila.get('atualizado_em', '')})" if fila.get("atualizado_em") else "")
             )
+
+            linhas = []
             for item in itens:
                 st = item.get("status", "PENDENTE")
                 if filtro == "Pendentes" and st != "PENDENTE":
@@ -596,11 +623,25 @@ class RoboInterface:
                 if filtro == "Enviadas" and st != "ENVIADA":
                     continue
                 st_label = "✅ Enviada" if st == "ENVIADA" else ("⚠️ Sem Fotos" if st == "SEM_FOTOS" else "⏳ Pendente")
-                tree_f.insert(
-                    "",
-                    "end",
-                    values=(st_label, item.get("loja", ""), item.get("data", ""), len(item.get("fotos", [])), item.get("grupo", "")),
-                )
+                linhas.append({
+                    "status": st_label,
+                    "loja": item.get("loja", ""),
+                    "data": item.get("data", ""),
+                    "fotos": len(item.get("fotos", [])),
+                    "grupo": item.get("grupo", ""),
+                })
+
+            col = sort_f["col"]
+            if col:
+                if col == "data":
+                    linhas.sort(key=lambda x: (self._chave_data_ordenacao(x["data"]), x["loja"].lower()), reverse=sort_f["desc"])
+                elif col == "fotos":
+                    linhas.sort(key=lambda x: (x["fotos"], x["loja"].lower()), reverse=sort_f["desc"])
+                else:
+                    linhas.sort(key=lambda x: str(x[col]).lower(), reverse=sort_f["desc"])
+
+            for r in linhas:
+                tree_f.insert("", "end", values=(r["status"], r["loja"], r["data"], r["fotos"], r["grupo"]))
 
         cb_filtro.bind("<<ComboboxSelected>>", _render_fila)
 
@@ -638,40 +679,69 @@ class RoboInterface:
         topo_h.pack(fill="x", padx=8, pady=(8, 4))
         ttk.Label(topo_h, text="Buscar loja/grupo:").pack(side="left", padx=(0, 6))
         var_busca_h = tk.StringVar()
-        ttk.Entry(topo_h, textvariable=var_busca_h, width=36).pack(side="left")
+        ttk.Entry(topo_h, textvariable=var_busca_h, width=34).pack(side="left")
+        ttk.Label(topo_h, text="(clique no título da coluna para ordenar)", foreground="#6c757d", font=("Segoe UI", 8)).pack(side="left", padx=10)
         lbl_total_h = ttk.Label(topo_h, text="", font=("Segoe UI", 9, "bold"))
         lbl_total_h.pack(side="right")
 
         cols_h = ("grupo", "loja", "data")
+        titulos_h = {"grupo": "Grupo", "loja": "Loja", "data": "Data"}
+        sort_h = {"col": "data", "desc": True}
+
         tree_h = ttk.Treeview(tab_hist, columns=cols_h, show="headings", height=13)
-        tree_h.heading("grupo", text="Grupo")
-        tree_h.heading("loja", text="Loja")
-        tree_h.heading("data", text="Data")
         tree_h.column("grupo", width=220)
         tree_h.column("loja", width=360)
-        tree_h.column("data", width=110, anchor="center")
+        tree_h.column("data", width=115, anchor="center")
 
         sb_h = ttk.Scrollbar(tab_hist, orient="vertical", command=tree_h.yview)
         tree_h.configure(yscrollcommand=sb_h.set)
         tree_h.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=4)
         sb_h.pack(side="right", fill="y", padx=(0, 8), pady=4)
 
+        def _atualizar_headers_h():
+            for c in cols_h:
+                seta = (" ▼" if sort_h["desc"] else " ▲") if sort_h["col"] == c else ""
+                tree_h.heading(c, text=f"{titulos_h[c]}{seta}", command=lambda col=c: _ordenar_h(col))
+
+        def _ordenar_h(col: str):
+            if sort_h["col"] == col:
+                sort_h["desc"] = not sort_h["desc"]
+            else:
+                sort_h["col"] = col
+                sort_h["desc"] = (col == "data")
+            _render_hist()
+
         def _render_hist(*_args):
+            _atualizar_headers_h()
             for it in tree_h.get_children():
                 tree_h.delete(it)
             termo = var_busca_h.get().strip().lower()
-            hist = sorted(list(self._carregar_historico()), reverse=True)
-            visiveis = 0
-            for linha in hist:
+            linhas = []
+            for linha in self._carregar_historico():
                 if termo and termo not in linha.lower():
                     continue
                 partes = [p.strip() for p in linha.split("|")]
-                g = partes[0] if len(partes) > 0 else ""
-                l = partes[1] if len(partes) > 1 else linha
-                d = partes[2] if len(partes) > 2 else ""
-                tree_h.insert("", "end", values=(g, l, d))
-                visiveis += 1
-            lbl_total_h.configure(text=f"{visiveis} registro(s)")
+                linhas.append({
+                    "grupo": partes[0] if len(partes) > 0 else "",
+                    "loja": partes[1] if len(partes) > 1 else linha,
+                    "data": partes[2] if len(partes) > 2 else "",
+                })
+
+            col = sort_h["col"]
+            if col == "data":
+                linhas.sort(
+                    key=lambda x: (self._chave_data_ordenacao(x["data"]), x["loja"].lower(), x["grupo"].lower()),
+                    reverse=sort_h["desc"],
+                )
+            else:
+                linhas.sort(
+                    key=lambda x: (x[col].lower(), self._chave_data_ordenacao(x["data"])),
+                    reverse=sort_h["desc"],
+                )
+
+            for r in linhas:
+                tree_h.insert("", "end", values=(r["grupo"], r["loja"], r["data"]))
+            lbl_total_h.configure(text=f"{len(linhas)} registro(s)")
 
         var_busca_h.trace_add("write", _render_hist)
         _render_fila()
