@@ -1,0 +1,50 @@
+================================================================
+           TRADEFLOW - GUIA RAPIDO DA EQUIPE
+================================================================
+
+1. COMO INSTALAR (SO NA PRIMEIRA VEZ)
+----------------------------------------------------------------
+IMPORTANTE: Nao clique no instalador de dentro do arquivo .ZIP!
+
+  a) Clique com o botao direito no arquivo .ZIP baixado e clique
+     em "Extrair Tudo..." (pode salvar em Documentos ou C:\TradeFlow).
+  b) Abra a pasta extraida e de dois cliques em: INSTALAR.bat
+  c) Se o Windows mostrar uma tela azul ("O Windows protegeu o seu
+     computador"), clique em "Mais informacoes" e depois em
+     "Executar assim mesmo".
+  d) Aguarde 1 a 3 minutos. O instalador configura tudo sozinho
+     (Python, bibliotecas e navegador) e cria o atalho "TradeFlow"
+     na sua Area de Trabalho.
+
+2. CONFIGURAR SUA CHAVE GRATUITA DA IA (1 MINUTO)
+----------------------------------------------------------------
+Na primeira vez que abrir, o TradeFlow pedira sua Chave API do
+Google Gemini (cada pessoa usa a propria conta Gmail para ter
+cota 100% gratuita e individual):
+
+  a) Clique no botao "Abrir Google AI Studio".
+  b) Entre com seu Gmail e clique em "Create API key".
+  c) Copie a chave, cole no TradeFlow e clique em "Testar e Salvar".
+
+3. COMO USAR NO DIA A DIA
+----------------------------------------------------------------
+  1. Abra o atalho "TradeFlow" na Area de Trabalho.
+  2. Escolha o grupo do WhatsApp e clique em "1. Abrir OneTrade e WhatsApp".
+  3. Faca login no OneTrade e escaneie o QR Code do WhatsApp (so na 1a vez).
+  4. Aplique o filtro de fotos desejado no OneTrade (Pagina 1).
+  5. (Opcional) Marque "Revisar pastas antes de enviar" se quiser
+     conferir/arrastar fotos entre Aprovadas e Reprovadas antes do disparo.
+  6. Clique em "2. Iniciar / Retomar".
+
+4. COMO ATUALIZAR QUANDO HOUVER NOVA VERSAO
+----------------------------------------------------------------
+  - Se voce recebeu um novo .ZIP de atualizacao, basta ARRASTAR
+    o .ZIP em cima do arquivo ATUALIZAR.bat (ou dar dois cliques
+    no ATUALIZAR.bat para puxar do Google Drive configurado).
+  - Sua Chave API, login do WhatsApp, historico e regras pessoais
+    NAO sao apagados na atualizacao.
+
+5. SE ALGO NAO ABRIR
+----------------------------------------------------------------
+  Execute o arquivo TradeFlow_Debug.bat dentro da pasta do sistema
+  e tire um print da tela preta para enviar ao suporte da equipe.

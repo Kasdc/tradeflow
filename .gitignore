@@ -1,0 +1,21 @@
+# Dados pessoais, segredos e perfil do navegador (NUNCA subir)
+config.json
+browser_profile/
+enviados.json
+pastas_enviadas.json
+grupos_favoritos.json
+regras_nomes.json
+downloads/
+reprovadas/
+Distribuicao/
+*.csv
+onetrade_dump.html
+
+# Ambiente Python e cache
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.tmp
+.DS_Store
+Thumbs.db
