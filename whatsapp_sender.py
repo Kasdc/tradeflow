@@ -247,7 +247,7 @@ def _anexar_e_enviar_lote(page, lote_fotos: list[str], grupo_esperado: str | Non
 
     btn_anexar = _localizar_botao_anexar(page, timeout_segundos=15.0)
     btn_anexar.click()
-    time.sleep(0.8)
+    time.sleep(0.6)
 
     item_menu = page.locator('li, div[role="button"]').filter(
         has_text=re.compile(r"Fotos e vídeos|Photos & videos", re.IGNORECASE)
@@ -261,19 +261,19 @@ def _anexar_e_enviar_lote(page, lote_fotos: list[str], grupo_esperado: str | Non
         item_menu.click()
     fc_info.value.set_files(lote_fotos)
 
-    time.sleep(0.8)
+    time.sleep(0.5)
     preview_selectors = [
+        'img[src^="blob:"]',
+        '[aria-label="Enviar"]',
+        '[aria-label="Send"]',
+        'span[data-icon*="send"]',
         '[data-testid="media-preview"]',
         '[data-testid="attachment-preview"]',
-        'div[role="listbox"] img',
         '[data-testid="media-caption-input"]',
-        'div[aria-label="Enviar"][role="button"]',
-        'div[aria-label="Send"][role="button"]',
-        '[data-icon="wds-ic-send-filled"]',
     ]
     preview_ok = False
     inicio = time.time()
-    while time.time() - inicio < 20.0:
+    while time.time() - inicio < 10.0:
         for sel in preview_selectors:
             el = page.locator(sel).last
             try:
@@ -284,22 +284,21 @@ def _anexar_e_enviar_lote(page, lote_fotos: list[str], grupo_esperado: str | Non
                 continue
         if preview_ok:
             break
-        time.sleep(0.35)
+        time.sleep(0.2)
 
     if preview_ok:
-        time.sleep(0.8 + min(len(lote_fotos) * 0.08, 1.5))
+        time.sleep(0.6 + min(len(lote_fotos) * 0.05, 1.0))
     else:
-        time.sleep(2.5 + min(len(lote_fotos) * 0.25, 4.0))
+        time.sleep(1.5)
 
     _garantir_mesma_conversa_antes_de_agir(page, grupo_esperado, em_preview=True)
 
     try:
         btn_enviar = page.locator(
-            '[data-icon="send"], [data-icon="wds-ic-send-filled"], '
-            'div[aria-label="Enviar"][role="button"], button[aria-label="Enviar"], '
-            'div[aria-label="Send"][role="button"], button[aria-label="Send"]'
+            '[aria-label="Enviar"], [aria-label="Send"], '
+            'span[data-icon*="send"], [data-icon="wds-ic-send-filled"]'
         ).last
-        btn_enviar.wait_for(state="visible", timeout=6000)
+        btn_enviar.wait_for(state="visible", timeout=2000)
         btn_enviar.click()
     except Exception:
         page.keyboard.press("Enter")
@@ -326,13 +325,13 @@ def enviar_loja(
     page.keyboard.up("Shift")
     page.keyboard.insert_text(data)
     page.keyboard.press("Enter")
-    time.sleep(1.2)
+    time.sleep(1.0)
 
     tamanho_lote = 25
     for i in range(0, len(caminhos_fotos), tamanho_lote):
         lote = caminhos_fotos[i:i + tamanho_lote]
         _anexar_e_enviar_lote(page, lote, grupo_esperado=grupo_esperado)
-        time.sleep(2.0)
+        time.sleep(1.5)
 
     pausa = config.PAUSA_ENTRE_LOJAS_SEGUNDOS if pausa_segundos is None else max(1, int(pausa_segundos))
     time.sleep(pausa)

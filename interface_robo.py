@@ -20,6 +20,7 @@ import whatsapp_sender
 import updater
 
 HISTORICO_FILE = os.path.join(config.BASE_DIR, "enviados.json")
+FILA_ATUAL_FILE = os.path.join(config.BASE_DIR, "fila_atual.json")
 PASTAS_ENVIADAS_FILE = os.path.join(config.BASE_DIR, "pastas_enviadas.json")
 REGRAS_NOMES_FILE = os.path.join(config.BASE_DIR, "regras_nomes.json")
 ATUALIZACAO_FILE = os.path.join(config.BASE_DIR, "atualizacao_config.json")
@@ -100,7 +101,6 @@ class BrowserWorker:
             return False
 
     def garantir_aba_whats(self) -> bool:
-        """Garante que a aba do WhatsApp existe. Retorna True se precisou reabrir a aba."""
         def _garantir():
             if not self._contexto_ativo():
                 raise RuntimeError("O navegador foi fechado. Clique em '1. Abrir OneTrade e WhatsApp' novamente.")
@@ -166,8 +166,8 @@ class RoboInterface:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"TradeFlow v{updater.ler_versao_local()} - Automação OneTrade -> WhatsApp")
-        self.root.geometry("930x780")
-        self.root.minsize(860, 690)
+        self.root.geometry("950x780")
+        self.root.minsize(880, 690)
 
         self.browser = BrowserWorker()
         self.navegador_aberto = False
@@ -194,6 +194,7 @@ class RoboInterface:
 
         self._construir_ui()
         self._atualizar_badge_api()
+        self._atualizar_badge_fila()
         self.root.protocol("WM_DELETE_WINDOW", self._ao_fechar)
 
         threading.Thread(target=self._limpeza_automatica_7_dias, daemon=True).start()
@@ -201,6 +202,40 @@ class RoboInterface:
 
         if not ai_validator.obter_chave_atual():
             self.root.after(600, self.abrir_config_api)
+
+    # ---------------- Fila Persistente ----------------
+    def _carregar_fila(self) -> dict:
+        if os.path.exists(FILA_ATUAL_FILE):
+            try:
+                with open(FILA_ATUAL_FILE, "r", encoding="utf-8") as f:
+                    dados = json.load(f)
+                    if isinstance(dados, dict) and isinstance(dados.get("itens"), list):
+                        return dados
+            except Exception:
+                pass
+        return {"grupo": "", "atualizado_em": "", "itens": []}
+
+    def _salvar_fila(self, fila: dict):
+        fila["atualizado_em"] = time.strftime("%d/%m/%Y %H:%M:%S")
+        config.salvar_json_atomico(FILA_ATUAL_FILE, fila)
+        self._atualizar_badge_fila()
+
+    def _atualizar_item_fila(self, loja: str, data_curta: str, status: str):
+        fila = self._carregar_fila()
+        alterou = False
+        for item in fila["itens"]:
+            if item.get("loja") == loja and item.get("data") == data_curta:
+                item["status"] = status
+                alterou = True
+                break
+        if alterou:
+            self._salvar_fila(fila)
+
+    def _atualizar_badge_fila(self):
+        fila = self._carregar_fila()
+        pend = sum(1 for i in fila["itens"] if i.get("status") == "PENDENTE")
+        texto = f"📋 Fila ({pend} pend.)" if pend > 0 else "📋 Fila e Histórico"
+        self._ui_safe(lambda t=texto: self.btn_fila.configure(text=t))
 
     # ---------------- Persistência auxiliar ----------------
     def _carregar_regras_nomes(self) -> list[dict]:
@@ -450,6 +485,9 @@ class RoboInterface:
         linha2 = ttk.Frame(frame_ctrl)
         linha2.pack(fill="x", padx=6, pady=(2, 6))
 
+        self.btn_fila = ttk.Button(linha2, text="📋 Fila e Histórico", command=self.abrir_fila_historico)
+        self.btn_fila.pack(side="left", padx=3)
+
         ttk.Button(linha2, text="Pasta Aprovadas", command=lambda: self.abrir_pasta(config.DOWNLOADS_DIR)).pack(side="left", padx=3)
         ttk.Button(linha2, text="Pasta Reprovadas", command=lambda: self.abrir_pasta(config.REPROVADAS_DIR)).pack(side="left", padx=3)
         ttk.Button(linha2, text="Exportar CSV", command=self.exportar_relatorio).pack(side="left", padx=3)
@@ -485,6 +523,159 @@ class RoboInterface:
 
         self.txt_log = scrolledtext.ScrolledText(frame_log, height=13, state="disabled", font=("Consolas", 9))
         self.txt_log.pack(fill="both", expand=True, padx=8, pady=8)
+
+    # ---------------- Painel de Fila e Histórico Persistente ----------------
+    def abrir_fila_historico(self):
+        win = tk.Toplevel(self.root)
+        win.title("Fila Atual e Histórico Persistente")
+        win.geometry("780x520")
+        win.minsize(680, 440)
+        win.transient(self.root)
+
+        nb = ttk.Notebook(win)
+        nb.pack(fill="both", expand=True, padx=10, pady=10)
+
+        # --- Aba 1: Fila Atual ---
+        tab_fila = ttk.Frame(nb)
+        nb.add(tab_fila, text="📋 Fila do Último Lote (Persistente)")
+
+        topo_f = ttk.Frame(tab_fila)
+        topo_f.pack(fill="x", padx=8, pady=(8, 4))
+
+        lbl_resumo_f = ttk.Label(topo_f, text="", font=("Segoe UI", 9, "bold"))
+        lbl_resumo_f.pack(side="left")
+
+        var_filtro_f = tk.StringVar(value="Todas")
+        ttk.Label(topo_f, text="Mostrar:").pack(side="right", padx=(8, 4))
+        cb_filtro = ttk.Combobox(
+            topo_f,
+            textvariable=var_filtro_f,
+            values=["Todas", "Pendentes", "Enviadas"],
+            state="readonly",
+            width=12,
+        )
+        cb_filtro.pack(side="right")
+
+        cols_f = ("status", "loja", "data", "fotos", "grupo")
+        tree_f = ttk.Treeview(tab_fila, columns=cols_f, show="headings", height=13)
+        tree_f.heading("status", text="Status")
+        tree_f.heading("loja", text="Loja")
+        tree_f.heading("data", text="Data")
+        tree_f.heading("fotos", text="Fotos")
+        tree_f.heading("grupo", text="Grupo")
+        tree_f.column("status", width=110, anchor="center")
+        tree_f.column("loja", width=270)
+        tree_f.column("data", width=95, anchor="center")
+        tree_f.column("fotos", width=65, anchor="center")
+        tree_f.column("grupo", width=180)
+
+        sb_f = ttk.Scrollbar(tab_fila, orient="vertical", command=tree_f.yview)
+        tree_f.configure(yscrollcommand=sb_f.set)
+        tree_f.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=4)
+        sb_f.pack(side="right", fill="y", padx=(0, 8), pady=4)
+
+        barra_f = ttk.Frame(win)
+        barra_f.pack(fill="x", padx=12, pady=(0, 10))
+
+        def _render_fila(*_args):
+            for it in tree_f.get_children():
+                tree_f.delete(it)
+            fila = self._carregar_fila()
+            itens = fila.get("itens", [])
+            filtro = var_filtro_f.get()
+            pend = sum(1 for i in itens if i.get("status") == "PENDENTE")
+            env = sum(1 for i in itens if i.get("status") == "ENVIADA")
+            lbl_resumo_f.configure(
+                text=f"Total: {len(itens)}  |  ⏳ Pendentes: {pend}  |  ✅ Enviadas: {env}"
+                + (f"   (Salvo em {fila.get('atualizado_em', '')})" if fila.get("atualizado_em") else "")
+            )
+            for item in itens:
+                st = item.get("status", "PENDENTE")
+                if filtro == "Pendentes" and st != "PENDENTE":
+                    continue
+                if filtro == "Enviadas" and st != "ENVIADA":
+                    continue
+                st_label = "✅ Enviada" if st == "ENVIADA" else ("⚠️ Sem Fotos" if st == "SEM_FOTOS" else "⏳ Pendente")
+                tree_f.insert(
+                    "",
+                    "end",
+                    values=(st_label, item.get("loja", ""), item.get("data", ""), len(item.get("fotos", [])), item.get("grupo", "")),
+                )
+
+        cb_filtro.bind("<<ComboboxSelected>>", _render_fila)
+
+        def _retomar_pendentes():
+            if self.running:
+                messagebox.showwarning("Em execução", "Já existe um envio em andamento.", parent=win)
+                return
+            fila = self._carregar_fila()
+            pendentes = [i for i in fila.get("itens", []) if i.get("status") == "PENDENTE"]
+            if not pendentes:
+                messagebox.showinfo("Fila Concluída", "Não há lojas pendentes na fila salva.", parent=win)
+                return
+            win.destroy()
+            self.iniciar_envio(retomar_fila=True)
+
+        def _limpar_fila():
+            if self.running:
+                messagebox.showwarning("Em execução", "Pause ou pare o envio antes de limpar a fila.", parent=win)
+                return
+            if not messagebox.askyesno("Limpar Fila", "Deseja limpar a lista de lojas salvas da fila atual?", parent=win):
+                return
+            self._salvar_fila({"grupo": "", "atualizado_em": "", "itens": []})
+            _render_fila()
+
+        ttk.Button(barra_f, text="▶ Retomar Pendentes (Sem Reler OneTrade)", command=_retomar_pendentes).pack(side="left", padx=(0, 6))
+        ttk.Button(barra_f, text="🗑 Limpar Fila", command=_limpar_fila).pack(side="left", padx=4)
+        ttk.Button(barra_f, text="Atualizar", command=_render_fila).pack(side="left", padx=4)
+        ttk.Button(barra_f, text="Fechar", command=win.destroy).pack(side="right")
+
+        # --- Aba 2: Histórico Completo (enviados.json) ---
+        tab_hist = ttk.Frame(nb)
+        nb.add(tab_hist, text="✅ Histórico Completo (Enviados)")
+
+        topo_h = ttk.Frame(tab_hist)
+        topo_h.pack(fill="x", padx=8, pady=(8, 4))
+        ttk.Label(topo_h, text="Buscar loja/grupo:").pack(side="left", padx=(0, 6))
+        var_busca_h = tk.StringVar()
+        ttk.Entry(topo_h, textvariable=var_busca_h, width=36).pack(side="left")
+        lbl_total_h = ttk.Label(topo_h, text="", font=("Segoe UI", 9, "bold"))
+        lbl_total_h.pack(side="right")
+
+        cols_h = ("grupo", "loja", "data")
+        tree_h = ttk.Treeview(tab_hist, columns=cols_h, show="headings", height=13)
+        tree_h.heading("grupo", text="Grupo")
+        tree_h.heading("loja", text="Loja")
+        tree_h.heading("data", text="Data")
+        tree_h.column("grupo", width=220)
+        tree_h.column("loja", width=360)
+        tree_h.column("data", width=110, anchor="center")
+
+        sb_h = ttk.Scrollbar(tab_hist, orient="vertical", command=tree_h.yview)
+        tree_h.configure(yscrollcommand=sb_h.set)
+        tree_h.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=4)
+        sb_h.pack(side="right", fill="y", padx=(0, 8), pady=4)
+
+        def _render_hist(*_args):
+            for it in tree_h.get_children():
+                tree_h.delete(it)
+            termo = var_busca_h.get().strip().lower()
+            hist = sorted(list(self._carregar_historico()), reverse=True)
+            visiveis = 0
+            for linha in hist:
+                if termo and termo not in linha.lower():
+                    continue
+                partes = [p.strip() for p in linha.split("|")]
+                g = partes[0] if len(partes) > 0 else ""
+                l = partes[1] if len(partes) > 1 else linha
+                d = partes[2] if len(partes) > 2 else ""
+                tree_h.insert("", "end", values=(g, l, d))
+                visiveis += 1
+            lbl_total_h.configure(text=f"{visiveis} registro(s)")
+
+        var_busca_h.trace_add("write", _render_hist)
+        _render_fila()
+        _render_hist()
 
     # ---------------- Leitura e Trava da Conversa WhatsApp ----------------
     def _atualizar_label_grupo(self, nome: str, bloqueado: bool = False):
@@ -1144,7 +1335,7 @@ class RoboInterface:
 
         threading.Thread(target=self._fluxo_envio, args=(opcoes,), daemon=True).start()
 
-    def iniciar_envio(self):
+    def iniciar_envio(self, retomar_fila: bool = False):
         if self.running:
             return
 
@@ -1156,7 +1347,7 @@ class RoboInterface:
             messagebox.showwarning(
                 "Navegador Fechado",
                 "A janela do navegador do TradeFlow foi fechada.\n\n"
-                "Clique em '1. Abrir OneTrade e WhatsApp', aplique o filtro no OneTrade, abra o grupo no WhatsApp e clique em '2. Iniciar / Retomar'.",
+                "Clique em '1. Abrir OneTrade e WhatsApp', abra o grupo no WhatsApp e tente novamente.",
             )
             return
 
@@ -1170,7 +1361,7 @@ class RoboInterface:
         if self.var_outro.get():
             tipos_ativos.add("OUTRO")
 
-        if not tipos_ativos:
+        if not tipos_ativos and not retomar_fila:
             messagebox.showwarning("Atenção", "Marque pelo menos 1 tipo de foto (Giro, Antes, Após ou Outros).")
             return
 
@@ -1200,6 +1391,7 @@ class RoboInterface:
             "tipos_ativos": tipos_ativos,
             "pausa_seg": pausa_seg,
             "max_pag": max_pag,
+            "retomar_fila": retomar_fila,
         }
 
         self.btn_iniciar.configure(state="disabled")
@@ -1236,7 +1428,7 @@ class RoboInterface:
                         messagebox.showinfo(
                             "Aba do WhatsApp Reaberta",
                             "A aba do WhatsApp Web estava fechada e foi reaberta agora.\n\n"
-                            "Aguarde ela carregar, clique no grupo desejado e clique em '2. Iniciar / Retomar'.",
+                            "Aguarde ela carregar, clique no grupo desejado e tente novamente.",
                         )
                     self._ui_safe(_aviso_reabriu)
                     return
@@ -1273,7 +1465,7 @@ class RoboInterface:
                         messagebox.showwarning(
                             "Selecione o Grupo no WhatsApp",
                             "Nenhuma conversa está aberta na aba do WhatsApp Web.\n\n"
-                            "Clique no grupo desejado lá no WhatsApp Web (igual ao filtro do OneTrade) e depois clique em '2. Iniciar / Retomar'.",
+                            "Clique no grupo desejado lá no WhatsApp Web e depois tente novamente.",
                         )
                         return
 
@@ -1304,9 +1496,10 @@ class RoboInterface:
                         return
 
                     self._atualizar_label_grupo(nome_grupo, bloqueado=False)
+                    acao_txt = "Retomar as lojas PENDENTES da fila salva" if retomar_fila else "Enviar as lojas filtradas do OneTrade"
                     confirmado = messagebox.askyesno(
                         "Confirmar Grupo de Destino",
-                        f"Enviar as lojas filtradas do OneTrade para esta conversa aberta no WhatsApp?\n\n"
+                        f"{acao_txt} para esta conversa aberta no WhatsApp?\n\n"
                         f"📌  {nome_grupo}\n\n"
                         "(Mantenha essa conversa aberta no WhatsApp até o fim do envio.)",
                     )
@@ -1567,6 +1760,7 @@ class RoboInterface:
         historico.add(chave)
         self._salvar_historico(historico)
         self._registrar_pasta_enviada(pasta_loja)
+        self._atualizar_item_fila(loja, data_curta, "ENVIADA")
         return True
 
     def _fluxo_envio(self, opcoes: dict):
@@ -1578,6 +1772,7 @@ class RoboInterface:
         tipos_ativos = opcoes["tipos_ativos"]
         pausa_seg = opcoes["pausa_seg"]
         max_pag = opcoes["max_pag"]
+        retomar_fila = bool(opcoes.get("retomar_fila", False))
         modo_str = "SIMULACAO" if simulacao else ("REVISAO+WHATSAPP" if revisar_antes else "WHATSAPP")
 
         sessao_http = requests.Session()
@@ -1587,35 +1782,60 @@ class RoboInterface:
             self._atualizar_stats(paginas=0, lojas_total=0, aprovadas=0, reprovadas=0, enviadas=0)
 
             historico = self._carregar_historico()
-            self._log(
-                f"Iniciando coleta (Destino='{grupo}' | Tipos={','.join(sorted(tipos_ativos))} | "
-                f"IA={'ON/' + nivel_rigor if usar_ia else 'OFF'} | Modo={modo_str})..."
-            )
-            cards = self._coletar_todas_paginas(max_pag)
-            if not self._aguardar_se_pausado():
-                return
-
-            self._log(f"Total único coletado: {len(cards)} fotos.")
-
             lojas = defaultdict(list)
-            for c in cards:
-                if not c["loja"] or not c["img_url"]:
-                    continue
-                classif = self._classificar_card(c["formulario"], c["pergunta"])
-                if classif is None:
-                    continue
-                prioridade, tipo = classif
-                if tipo not in tipos_ativos:
-                    continue
-                data_curta = c["data_completa"].split(" ")[0] if c["data_completa"] else "SEM_DATA"
-                c["prioridade"], c["tipo"] = prioridade, tipo
-                lojas[(c["loja"], data_curta)].append(c)
 
-            self._atualizar_stats(lojas_total=len(lojas))
-            self._log(f"Lojas válidas após filtro: {len(lojas)}.")
+            if retomar_fila:
+                fila_salva = self._carregar_fila()
+                for item in fila_salva.get("itens", []):
+                    if item.get("status") == "PENDENTE":
+                        lojas[(item["loja"], item["data"])] = list(item.get("fotos", []))
+                self._atualizar_stats(lojas_total=len(lojas))
+                self._log(f"Retomando fila persistente (sem reler OneTrade): {len(lojas)} loja(s) pendente(s) -> '{grupo}'.")
+            else:
+                self._log(
+                    f"Iniciando coleta (Destino='{grupo}' | Tipos={','.join(sorted(tipos_ativos))} | "
+                    f"IA={'ON/' + nivel_rigor if usar_ia else 'OFF'} | Modo={modo_str})..."
+                )
+                cards = self._coletar_todas_paginas(max_pag)
+                if not self._aguardar_se_pausado():
+                    return
+
+                self._log(f"Total único coletado: {len(cards)} fotos.")
+
+                for c in cards:
+                    if not c["loja"] or not c["img_url"]:
+                        continue
+                    classif = self._classificar_card(c["formulario"], c["pergunta"])
+                    if classif is None:
+                        continue
+                    prioridade, tipo = classif
+                    if tipo not in tipos_ativos:
+                        continue
+                    data_curta = c["data_completa"].split(" ")[0] if c["data_completa"] else "SEM_DATA"
+                    lojas[(c["loja"], data_curta)].append({
+                        "img_url": c["img_url"],
+                        "prioridade": prioridade,
+                        "tipo": tipo,
+                    })
+
+                self._atualizar_stats(lojas_total=len(lojas))
+                self._log(f"Lojas válidas após filtro: {len(lojas)}.")
+
+                if not simulacao and lojas:
+                    itens_fila = []
+                    for (lj, dt), fts in lojas.items():
+                        ch = f"{grupo} | {lj} | {dt}"
+                        itens_fila.append({
+                            "grupo": grupo,
+                            "loja": lj,
+                            "data": dt,
+                            "status": "ENVIADA" if ch in historico else "PENDENTE",
+                            "fotos": fts,
+                        })
+                    self._salvar_fila({"grupo": grupo, "atualizado_em": "", "itens": itens_fila})
 
             if not lojas:
-                self._log("Nenhuma loja válida encontrada para os critérios selecionados.")
+                self._log("Nenhuma loja pendente encontrada para os critérios selecionados.")
                 return
 
             total_aprov = 0
@@ -1629,6 +1849,7 @@ class RoboInterface:
 
                 chave = f"{grupo} | {loja} | {data_curta}"
                 if not simulacao and chave in historico:
+                    self._atualizar_item_fila(loja, data_curta, "ENVIADA")
                     self._log(f"[PULADA - JÁ ENVIADA] {loja} ({data_curta})")
                     continue
 
@@ -1703,6 +1924,7 @@ class RoboInterface:
                         self._log(f"   -> [SIMULAÇÃO] Nenhuma foto aprovada para {loja}.")
                 else:
                     if not aprovadas_loja:
+                        self._atualizar_item_fila(loja, data_curta, "SEM_FOTOS")
                         self._log(f"   -> Nenhuma foto aprovada para {loja}. Pulando envio.")
                         continue
                     enviou = self._enviar_uma_loja_whats(grupo, loja, data_curta, pasta_aprov, aprovadas_loja, pausa_seg, historico)
@@ -1736,6 +1958,7 @@ class RoboInterface:
                         break
                     fotos_finais = self._listar_fotos_pasta_ordenadas(pasta_aprov)
                     if not fotos_finais:
+                        self._atualizar_item_fila(loja, data_curta, "SEM_FOTOS")
                         self._log(f"[PULADA PÓS-REVISÃO] {loja} ({data_curta}) ficou sem fotos em Aprovadas.")
                         continue
                     self._log(f"Enviando pós-revisão: {loja} ({data_curta}) - {len(fotos_finais)} foto(s)")
@@ -1760,6 +1983,7 @@ class RoboInterface:
             sessao_http.close()
             self.running = False
             self.paused = False
+            self._atualizar_badge_fila()
             self._ui_safe(lambda: self.btn_abrir.configure(state="normal"))
             self._ui_safe(lambda: self.btn_iniciar.configure(state="normal"))
             self._ui_safe(lambda: self.btn_ler_grupo.configure(state="normal"))
