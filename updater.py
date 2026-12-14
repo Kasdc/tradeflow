@@ -1,5 +1,6 @@
 import json
 import os
+import py_compile
 import re
 import shutil
 import subprocess
@@ -11,22 +12,17 @@ import config
 
 VERSAO_FILE = os.path.join(config.BASE_DIR, "versao.txt")
 ATUALIZACAO_FILE = os.path.join(config.BASE_DIR, "atualizacao_config.json")
+API_GITHUB = "https://" + "api.github.com"
 
-# Lista branca: APENAS arquivos de programa podem ser sobrescritos (dados pessoais sao intocaveis)
-ARQUIVOS_ATUALIZAVEIS = {
-    "config.py",
-    "ai_validator.py",
-    "whatsapp_sender.py",
-    "interface_robo.py",
-    "updater.py",
-    "requirements.txt",
-    "TradeFlow.bat",
-    "TradeFlow_Debug.bat",
-    "INSTALAR.bat",
-    "ATUALIZAR.bat",
-    "atualizar_tradeflow.ps1",
-    "LEIA-ME.txt",
-    "versao.txt",
+EXTENSOES_ATUALIZAVEIS = (".py", ".bat", ".ps1", ".txt")
+ARQUIVOS_DEV_IGNORADOS = {
+    "PUBLICAR.bat",
+    "PUBLICAR_VERSAO.ps1",
+    "GERAR_PACOTE_EQUIPE.ps1",
+    "01_setup_login.py",
+    "02_inspecionar_onetrade.py",
+    "robo_envio.py",
+    "testar_tudo.py",
 }
 
 
@@ -96,7 +92,7 @@ def verificar_atualizacao(timeout: float = 8.0) -> dict | None:
     if not repo or "/" not in repo:
         return None
 
-    url = f"https://api.github.com/repos/{repo}/releases/latest"
+    url = f"{API_GITHUB}/repos/{repo}/releases/latest"
     headers = {
         "Accept": "application/vnd.github+json",
         "User-Agent": "TradeFlow-Updater",
@@ -114,20 +110,17 @@ def verificar_atualizacao(timeout: float = 8.0) -> dict | None:
 
     download_url = ""
     assets = rel.get("assets") or []
-    # 1a preferencia: pacote leve de atualizacao
     for a in assets:
         nome = (a.get("name") or "").lower()
         if "atualizacao" in nome and nome.endswith(".zip"):
             download_url = a.get("browser_download_url", "")
             break
-    # 2a preferencia: qualquer .zip anexado na release
     if not download_url:
         for a in assets:
             nome = (a.get("name") or "").lower()
-            if nome.endswith(".zip"):
+            if nome.endswith(".zip") and "instalacao" not in nome:
                 download_url = a.get("browser_download_url", "")
                 break
-    # 3a preferencia: codigo fonte da propria tag
     if not download_url:
         download_url = rel.get("zipball_url", "")
 
@@ -171,27 +164,31 @@ def baixar_e_aplicar_atualizacao(download_url: str, versao_nova: str) -> int:
         if not raiz_codigo:
             raise RuntimeError("Pacote inválido: 'interface_robo.py' não encontrado no download.")
 
+        candidatos = []
+        for nome in os.listdir(raiz_codigo):
+            src = os.path.join(raiz_codigo, nome)
+            if not os.path.isfile(src) or nome in ARQUIVOS_DEV_IGNORADOS:
+                continue
+            if nome.lower().endswith(EXTENSOES_ATUALIZAVEIS):
+                if nome.lower().endswith(".py"):
+                    py_compile.compile(src, doraise=True)
+                candidatos.append((nome, src))
+
+        if not candidatos:
+            raise RuntimeError("Nenhum arquivo atualizável encontrado no pacote.")
+
         req_antes = ""
         req_local = os.path.join(config.BASE_DIR, "requirements.txt")
         if os.path.exists(req_local):
             with open(req_local, "r", encoding="utf-8") as f:
                 req_antes = f.read()
 
-        copiados = 0
-        for nome in ARQUIVOS_ATUALIZAVEIS:
-            src = os.path.join(raiz_codigo, nome)
-            if os.path.isfile(src):
-                dst = os.path.join(config.BASE_DIR, nome)
-                shutil.copy2(src, dst)
-                copiados += 1
-
-        if copiados == 0:
-            raise RuntimeError("Nenhum arquivo atualizável encontrado no pacote.")
+        for nome, src in candidatos:
+            shutil.copy2(src, os.path.join(config.BASE_DIR, nome))
 
         with open(VERSAO_FILE, "w", encoding="utf-8") as f:
             f.write(versao_nova.strip().lstrip("vV"))
 
-        # Instala novas bibliotecas apenas se requirements.txt tiver mudado
         if os.path.exists(req_local):
             with open(req_local, "r", encoding="utf-8") as f:
                 req_depois = f.read()
@@ -205,7 +202,7 @@ def baixar_e_aplicar_atualizacao(download_url: str, versao_nova: str) -> int:
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                     )
 
-        return copiados
+        return len(candidatos)
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
