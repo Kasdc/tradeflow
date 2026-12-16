@@ -126,7 +126,12 @@ class BrowserWorker:
                     user_data_dir=config.PROFILE_DIR,
                     headless=False,
                     no_viewport=True,
-                    args=["--start-maximized"],
+                    args=[
+                        "--start-maximized",
+                        "--disable-background-timer-throttling",
+                        "--disable-backgrounding-occluded-windows",
+                        "--disable-renderer-backgrounding",
+                    ],
                 )
 
             if self.page_onetrade is None or self.page_onetrade.is_closed():
@@ -166,8 +171,8 @@ class RoboInterface:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"TradeFlow v{updater.ler_versao_local()} - Automação OneTrade -> WhatsApp")
-        self.root.geometry("950x780")
-        self.root.minsize(880, 690)
+        self.root.geometry("950x810")
+        self.root.minsize(880, 720)
 
         self.browser = BrowserWorker()
         self.navegador_aberto = False
@@ -396,32 +401,64 @@ class RoboInterface:
 
         frame_opcoes = ttk.LabelFrame(self.root, text="2. Regras de Coleta, Rigor da IA e Fluxo")
         frame_opcoes.pack(fill="x", **pad)
+        frame_opcoes.columnconfigure(2, weight=1)
 
-        ttk.Label(frame_opcoes, text="Tipos de Foto:").grid(row=0, column=0, sticky="w", padx=8, pady=6)
+        cfg_atual = config.carregar_config_runtime()
+        ia_tipos_salvos = cfg_atual.get("IA_TIPOS_ATIVOS")
+        if not isinstance(ia_tipos_salvos, list):
+            ia_tipos_salvos = ["GIRO", "ANTES", "APOS", "OUTRO"]
+        ia_set = {str(x).upper() for x in ia_tipos_salvos}
+
+        ttk.Label(frame_opcoes, text="Coletar / Enviar:").grid(row=0, column=0, sticky="w", padx=8, pady=5)
         self.var_giro = tk.BooleanVar(value=True)
         self.var_antes = tk.BooleanVar(value=True)
         self.var_apos = tk.BooleanVar(value=True)
         self.var_outro = tk.BooleanVar(value=True)
 
         frame_tipos = ttk.Frame(frame_opcoes)
-        frame_tipos.grid(row=0, column=1, columnspan=2, sticky="w", pady=6)
+        frame_tipos.grid(row=0, column=1, columnspan=2, sticky="w", pady=5)
         ttk.Checkbutton(frame_tipos, text="Giro (1º)", variable=self.var_giro).pack(side="left", padx=5)
         ttk.Checkbutton(frame_tipos, text="Antes (2º)", variable=self.var_antes).pack(side="left", padx=5)
         ttk.Checkbutton(frame_tipos, text="Após (3º)", variable=self.var_apos).pack(side="left", padx=5)
         ttk.Checkbutton(frame_tipos, text="Outros", variable=self.var_outro).pack(side="left", padx=5)
 
         ttk.Button(frame_opcoes, text="🔄 Nomenclatura (De → Para)", command=self.abrir_editor_nomes).grid(
-            row=0, column=3, sticky="e", padx=8, pady=6
+            row=0, column=3, sticky="e", padx=8, pady=5
         )
 
-        self.var_usar_ia = tk.BooleanVar(value=True)
-        ttk.Checkbutton(frame_opcoes, text="Validar fotos com IA (Gemini)", variable=self.var_usar_ia).grid(
-            row=1, column=0, columnspan=2, sticky="w", padx=8, pady=5
-        )
+        self.var_usar_ia = tk.BooleanVar(value=bool(cfg_atual.get("USAR_IA", True)))
+        self.var_ia_giro = tk.BooleanVar(value=("GIRO" in ia_set))
+        self.var_ia_antes = tk.BooleanVar(value=("ANTES" in ia_set))
+        self.var_ia_apos = tk.BooleanVar(value=("APOS" in ia_set))
+        self.var_ia_outro = tk.BooleanVar(value=("OUTRO" in ia_set))
 
+        ttk.Checkbutton(
+            frame_opcoes,
+            text="Validar com IA:",
+            variable=self.var_usar_ia,
+            command=self._atualizar_estado_checkboxes_ia,
+        ).grid(row=1, column=0, sticky="w", padx=8, pady=5)
+
+        frame_tipos_ia = ttk.Frame(frame_opcoes)
+        frame_tipos_ia.grid(row=1, column=1, columnspan=3, sticky="w", pady=5)
+        self.chk_ia_giro = ttk.Checkbutton(frame_tipos_ia, text="Giro", variable=self.var_ia_giro, command=self._salvar_preferencias_ia)
+        self.chk_ia_antes = ttk.Checkbutton(frame_tipos_ia, text="Antes", variable=self.var_ia_antes, command=self._salvar_preferencias_ia)
+        self.chk_ia_apos = ttk.Checkbutton(frame_tipos_ia, text="Após / Depois", variable=self.var_ia_apos, command=self._salvar_preferencias_ia)
+        self.chk_ia_outro = ttk.Checkbutton(frame_tipos_ia, text="Outros", variable=self.var_ia_outro, command=self._salvar_preferencias_ia)
+        self.chk_ia_giro.pack(side="left", padx=5)
+        self.chk_ia_antes.pack(side="left", padx=5)
+        self.chk_ia_apos.pack(side="left", padx=5)
+        self.chk_ia_outro.pack(side="left", padx=5)
+        ttk.Label(
+            frame_tipos_ia,
+            text="(desmarcados são enviados sem passar pela IA)",
+            foreground="#6c757d",
+            font=("Segoe UI", 8),
+        ).pack(side="left", padx=(8, 0))
+
+        ttk.Label(frame_opcoes, text="Rigor da IA:").grid(row=2, column=0, sticky="w", padx=8, pady=5)
         frame_rigor = ttk.Frame(frame_opcoes)
-        frame_rigor.grid(row=1, column=2, sticky="w", padx=4, pady=5)
-        ttk.Label(frame_rigor, text="Rigor:").pack(side="left")
+        frame_rigor.grid(row=2, column=1, columnspan=2, sticky="w", padx=4, pady=5)
         nivel_salvo = ai_validator.carregar_criterios_salvos().get("nivel", "Padrão da Equipe")
         self.var_rigor = tk.StringVar(value=nivel_salvo)
         self.combo_rigor = ttk.Combobox(
@@ -429,20 +466,20 @@ class RoboInterface:
             textvariable=self.var_rigor,
             values=["Flexível", "Padrão da Equipe", "Rigoroso", "Personalizado"],
             state="readonly",
-            width=17,
+            width=18,
         )
-        self.combo_rigor.pack(side="left", padx=4)
+        self.combo_rigor.pack(side="left", padx=2)
         self.combo_rigor.bind("<<ComboboxSelected>>", self._ao_mudar_rigor)
 
         ttk.Button(frame_opcoes, text="Configurar Critérios da IA...", command=self.abrir_editor_criterios).grid(
-            row=1, column=3, sticky="e", padx=8, pady=5
+            row=2, column=3, sticky="e", padx=8, pady=5
         )
 
         self.var_revisar_antes = tk.BooleanVar(value=False)
         self.var_simulacao = tk.BooleanVar(value=False)
 
         frame_fluxo = ttk.Frame(frame_opcoes)
-        frame_fluxo.grid(row=2, column=0, columnspan=4, sticky="w", padx=8, pady=6)
+        frame_fluxo.grid(row=3, column=0, columnspan=4, sticky="w", padx=8, pady=6)
 
         ttk.Checkbutton(
             frame_fluxo,
@@ -457,12 +494,14 @@ class RoboInterface:
         ).pack(side="left", padx=(0, 16))
 
         ttk.Label(frame_fluxo, text="Pausa (s):").pack(side="left")
-        self.var_pausa = tk.IntVar(value=config.carregar_config_runtime().get("PAUSA_ENTRE_LOJAS_SEGUNDOS", 5))
+        self.var_pausa = tk.IntVar(value=cfg_atual.get("PAUSA_ENTRE_LOJAS_SEGUNDOS", 5))
         ttk.Spinbox(frame_fluxo, from_=1, to=120, textvariable=self.var_pausa, width=4).pack(side="left", padx=(3, 12))
 
         ttk.Label(frame_fluxo, text="Máx. Págs (0=todas):").pack(side="left")
         self.var_max_pag = tk.IntVar(value=0)
         ttk.Spinbox(frame_fluxo, from_=0, to=500, textvariable=self.var_max_pag, width=4).pack(side="left", padx=3)
+
+        self._atualizar_estado_checkboxes_ia(salvar=False)
 
         frame_ctrl = ttk.LabelFrame(self.root, text="3. Execução e Ferramentas")
         frame_ctrl.pack(fill="x", **pad)
@@ -806,7 +845,6 @@ class RoboInterface:
                     self.browser.page_whats.goto(whatsapp_sender.WHATS_URL)
                     self.browser.page_whats.bring_to_front()
                     return False, "A aba do WhatsApp Web foi fechada e precisou ser reaberta.", ""
-                self.browser.page_whats.bring_to_front()
                 return whatsapp_sender.verificar_conversa_travada(self.browser.page_whats, grupo_esperado)
 
             ok, motivo, nome_atual = self.browser.run(_checar)
@@ -853,6 +891,34 @@ class RoboInterface:
             self._ui_safe(lambda: self.lbl_api.configure(text="IA: Chave OK", foreground="#198754"))
         else:
             self._ui_safe(lambda: self.lbl_api.configure(text="IA: Sem Chave", foreground="#dc3545"))
+
+    def _obter_tipos_ia_selecionados(self) -> set[str]:
+        tipos = set()
+        if self.var_ia_giro.get():
+            tipos.add("GIRO")
+        if self.var_ia_antes.get():
+            tipos.add("ANTES")
+        if self.var_ia_apos.get():
+            tipos.add("APOS")
+        if self.var_ia_outro.get():
+            tipos.add("OUTRO")
+        return tipos
+
+    def _salvar_preferencias_ia(self):
+        try:
+            config.salvar_config_runtime(
+                USAR_IA=bool(self.var_usar_ia.get()),
+                IA_TIPOS_ATIVOS=sorted(list(self._obter_tipos_ia_selecionados())),
+            )
+        except Exception:
+            pass
+
+    def _atualizar_estado_checkboxes_ia(self, salvar: bool = True):
+        estado = "normal" if self.var_usar_ia.get() else "disabled"
+        for chk in (self.chk_ia_giro, self.chk_ia_antes, self.chk_ia_apos, self.chk_ia_outro):
+            chk.configure(state=estado)
+        if salvar:
+            self._salvar_preferencias_ia()
 
     def _ao_mudar_rigor(self, _event=None):
         nivel = self.var_rigor.get()
@@ -1449,6 +1515,14 @@ class RoboInterface:
 
         simulacao = bool(self.var_simulacao.get())
         usar_ia = bool(self.var_usar_ia.get())
+        tipos_ia = self._obter_tipos_ia_selecionados()
+        if usar_ia and not tipos_ia:
+            messagebox.showwarning(
+                "Tipos da IA",
+                "Marque pelo menos 1 tipo de foto na linha 'Validar com IA' (Giro, Antes, Após ou Outros) ou desmarque 'Validar com IA'.",
+            )
+            return
+        self._salvar_preferencias_ia()
         revisar_antes = bool(self.var_revisar_antes.get()) and not simulacao
         nivel_rigor = self.var_rigor.get()
 
@@ -1457,6 +1531,7 @@ class RoboInterface:
             "simulacao": simulacao,
             "revisar_antes": revisar_antes,
             "usar_ia": usar_ia,
+            "tipos_ia": tipos_ia,
             "nivel_rigor": nivel_rigor,
             "tipos_ativos": tipos_ativos,
             "pausa_seg": pausa_seg,
@@ -1686,6 +1761,14 @@ class RoboInterface:
             self.browser.page_onetrade.bring_to_front()
         self.browser.run(_focus)
 
+    def _focar_aba_whats(self):
+        def _focus():
+            if self.browser.page_whats is None or self.browser.page_whats.is_closed():
+                self.browser.page_whats = self.browser.context.new_page()
+                self.browser.page_whats.goto(whatsapp_sender.WHATS_URL)
+            self.browser.page_whats.bring_to_front()
+        self.browser.run(_focus)
+
     def _extrair_cards_pagina(self) -> list[dict]:
         def _eval():
             page = self.browser.page_onetrade
@@ -1838,6 +1921,7 @@ class RoboInterface:
         simulacao = opcoes["simulacao"]
         revisar_antes = opcoes["revisar_antes"]
         usar_ia = opcoes["usar_ia"]
+        tipos_ia = opcoes.get("tipos_ia", {"GIRO", "ANTES", "APOS", "OUTRO"})
         nivel_rigor = opcoes["nivel_rigor"]
         tipos_ativos = opcoes["tipos_ativos"]
         pausa_seg = opcoes["pausa_seg"]
@@ -1860,7 +1944,12 @@ class RoboInterface:
                     if item.get("status") == "PENDENTE":
                         lojas[(item["loja"], item["data"])] = list(item.get("fotos", []))
                 self._atualizar_stats(lojas_total=len(lojas))
-                self._log(f"Retomando fila persistente (sem reler OneTrade): {len(lojas)} loja(s) pendente(s) -> '{grupo}'.")
+                if not simulacao and lojas:
+                    self._focar_aba_whats()
+                self._log(
+                    f"Retomando fila em 2º plano: {len(lojas)} loja(s) pendente(s) -> '{grupo}'. "
+                    "Você pode usar outros programas normalmente (apenas não minimize o navegador do robô)."
+                )
             else:
                 self._log(
                     f"Iniciando coleta (Destino='{grupo}' | Tipos={','.join(sorted(tipos_ativos))} | "
@@ -1869,6 +1958,10 @@ class RoboInterface:
                 cards = self._coletar_todas_paginas(max_pag)
                 if not self._aguardar_se_pausado():
                     return
+
+                if not simulacao:
+                    self._focar_aba_whats()
+                    self._log("Aba do WhatsApp preparada em 2º plano — você já pode trabalhar em outras janelas (sem minimizar o navegador do robô).")
 
                 self._log(f"Total único coletado: {len(cards)} fotos.")
 
@@ -1948,8 +2041,10 @@ class RoboInterface:
                         self._log(f"   [ERRO DOWNLOAD] Foto {idx}: {e}")
                         continue
 
-                    if usar_ia:
+                    if usar_ia and f_item["tipo"] in tipos_ia:
                         ok, motivo = ai_validator.analisar_foto(arq, f_item["tipo"], nivel_rigor=nivel_rigor)
+                    elif usar_ia:
+                        ok, motivo = True, f"Aprovada direto ({f_item['tipo']} fora da análise IA)"
                     else:
                         ok, motivo = True, "IA desativada pelo usuário"
 
@@ -2020,8 +2115,9 @@ class RoboInterface:
                     self._log("Envio cancelado após revisão manual. As fotos continuam separadas nas pastas.")
                     return
 
+                self._focar_aba_whats()
                 self._set_status(f"Enviando lojas revisadas -> {grupo[:28]}...", "#198754")
-                self._log(f"Revisão confirmada! Verificando grupo '{grupo}' no WhatsApp Web...")
+                self._log(f"Revisão confirmada! Enviando em 2º plano para '{grupo}'...")
 
                 for loja, data_curta, pasta_aprov in fila_pos_revisao:
                     if not self._aguardar_se_pausado():
