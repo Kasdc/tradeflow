@@ -1,16 +1,18 @@
 import csv
+import ctypes
 import json
 import os
 import queue
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 import webbrowser
 from collections import defaultdict
 import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, ttk
 import requests
 from playwright.sync_api import sync_playwright
 
@@ -18,6 +20,66 @@ import config
 import ai_validator
 import whatsapp_sender
 import updater
+
+
+def _garantir_customtkinter():
+    try:
+        import customtkinter  # noqa: F401
+        return
+    except ImportError:
+        pass
+
+    splash = tk.Tk()
+    splash.title("TradeFlow - Atualizando Interface")
+    splash.geometry("430x135")
+    splash.resizable(False, False)
+    splash.configure(bg="#131B26")
+    tk.Label(
+        splash,
+        text="Instalando novo visual do TradeFlow...",
+        bg="#131B26",
+        fg="#EAF1FA",
+        font=("Segoe UI", 11, "bold"),
+    ).pack(pady=(24, 6))
+    tk.Label(
+        splash,
+        text="Isso acontece apenas uma vez após a atualização. Aguarde...",
+        bg="#131B26",
+        fg="#8FA3BC",
+        font=("Segoe UI", 9),
+    ).pack(pady=(0, 10))
+    pb = ttk.Progressbar(splash, mode="indeterminate", length=340)
+    pb.pack(pady=6)
+    pb.start(12)
+
+    erro_box = {"err": None}
+
+    def _instalar():
+        try:
+            py_dir = os.path.dirname(sys.executable)
+            py_cli = os.path.join(py_dir, "python.exe")
+            exe = py_cli if os.path.exists(py_cli) else sys.executable
+            subprocess.check_call(
+                [exe, "-m", "pip", "install", "--quiet", "customtkinter"],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except Exception as e:
+            erro_box["err"] = e
+        finally:
+            splash.after(0, splash.destroy)
+
+    threading.Thread(target=_instalar, daemon=True).start()
+    splash.mainloop()
+
+    if erro_box["err"] is not None:
+        raise RuntimeError(f"Não foi possível instalar o tema visual (customtkinter): {erro_box['err']}")
+
+
+_garantir_customtkinter()
+import customtkinter as ctk  # noqa: E402
+
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
 
 HISTORICO_FILE = os.path.join(config.BASE_DIR, "enviados.json")
 FILA_ATUAL_FILE = os.path.join(config.BASE_DIR, "fila_atual.json")
@@ -28,6 +90,142 @@ ATUALIZACAO_FILE = os.path.join(config.BASE_DIR, "atualizacao_config.json")
 AI_STUDIO_URL = "https://" + "aistudio.google.com/apikey"
 DIAS_RETENCAO_FOTOS = 7
 EXTENSOES_IMAGEM = (".jpg", ".jpeg", ".png", ".webp")
+
+# Paleta do novo design (Dark Slate / Navy)
+COR_BG = "#131B26"
+COR_CARD = "#1A2433"
+COR_CARD_BORDER = "#2A3A4F"
+COR_INPUT = "#121A24"
+COR_BTN = "#233145"
+COR_BTN_HOVER = "#2D3F59"
+COR_BTN_BORDER = "#344864"
+COR_TXT = "#EAF1FA"
+COR_TXT_MUTED = "#8FA3BC"
+
+
+def _aplicar_barra_escura_windows(janela):
+    if os.name != "nt":
+        return
+    try:
+        janela.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(janela.winfo_id())
+        val_dark = ctypes.c_int(1)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val_dark), ctypes.sizeof(val_dark))
+        # DWMWA_CAPTION_COLOR (Windows 11): BGR para #131B26 -> 0x00261B13
+        cor_bgr = ctypes.c_int(0x00261B13)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cor_bgr), ctypes.sizeof(cor_bgr))
+    except Exception:
+        pass
+
+
+def _configurar_estilo_treeview_dark():
+    style = ttk.Style()
+    try:
+        style.theme_use("clam")
+    except Exception:
+        pass
+    style.configure(
+        "Dark.Treeview",
+        background="#121A24",
+        foreground="#EAF1FA",
+        fieldbackground="#121A24",
+        bordercolor="#2A3A4F",
+        borderwidth=0,
+        rowheight=26,
+        font=("Segoe UI", 9),
+    )
+    style.map(
+        "Dark.Treeview",
+        background=[("selected", "#244775")],
+        foreground=[("selected", "#FFFFFF")],
+    )
+    style.configure(
+        "Dark.Treeview.Heading",
+        background="#1F2C3E",
+        foreground="#DCE8F7",
+        bordercolor="#2A3A4F",
+        relief="flat",
+        font=("Segoe UI", 9, "bold"),
+        padding=(6, 6),
+    )
+    style.map(
+        "Dark.Treeview.Heading",
+        background=[("active", "#2A3C54")],
+        foreground=[("active", "#FFFFFF")],
+    )
+
+
+class DarkStepper(ctk.CTkFrame):
+    """Controle numérico escuro (- / valor / +) no estilo do design."""
+
+    def __init__(self, master, variable: tk.IntVar, minimo: int = 0, maximo: int = 500, width: int = 86):
+        super().__init__(
+            master,
+            fg_color=COR_INPUT,
+            border_width=1,
+            border_color=COR_BTN_BORDER,
+            corner_radius=8,
+            height=28,
+        )
+        self.var = variable
+        self.minimo = minimo
+        self.maximo = maximo
+
+        self.entry = ctk.CTkEntry(
+            self,
+            textvariable=self.var,
+            width=width - 42,
+            height=24,
+            border_width=0,
+            fg_color="transparent",
+            text_color=COR_TXT,
+            justify="center",
+            font=("Segoe UI", 11),
+        )
+        self.entry.pack(side="left", padx=(4, 0), pady=2)
+
+        btns = ctk.CTkFrame(self, fg_color="transparent")
+        btns.pack(side="right", padx=(0, 3), pady=1)
+
+        ctk.CTkButton(
+            btns,
+            text="▲",
+            width=18,
+            height=11,
+            corner_radius=3,
+            fg_color="transparent",
+            hover_color="#2A3A4F",
+            text_color=COR_TXT_MUTED,
+            font=("Segoe UI", 7),
+            command=self._inc,
+        ).pack(side="top", pady=(0, 1))
+
+        ctk.CTkButton(
+            btns,
+            text="▼",
+            width=18,
+            height=11,
+            corner_radius=3,
+            fg_color="transparent",
+            hover_color="#2A3A4F",
+            text_color=COR_TXT_MUTED,
+            font=("Segoe UI", 7),
+            command=self._dec,
+        ).pack(side="bottom")
+
+    def _ler_valor(self) -> int:
+        try:
+            return int(self.var.get())
+        except Exception:
+            return self.minimo
+
+    def _inc(self):
+        v = min(self.maximo, self._ler_valor() + 1)
+        self.var.set(v)
+
+    def _dec(self):
+        v = max(self.minimo, self._ler_valor() - 1)
+        self.var.set(v)
 
 
 class BrowserWorker:
@@ -168,11 +366,15 @@ class BrowserWorker:
 
 
 class RoboInterface:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: ctk.CTk):
         self.root = root
-        self.root.title(f"TradeFlow v{updater.ler_versao_local()} - Automação OneTrade -> WhatsApp")
-        self.root.geometry("950x810")
-        self.root.minsize(880, 720)
+        self.versao_local = updater.ler_versao_local()
+        self.root.title(f"TradeFlow v{self.versao_local} - Automação OneTrade -> WhatsApp")
+        self.root.geometry("1040x780")
+        self.root.minsize(960, 710)
+        self.root.configure(fg_color=COR_BG)
+        _aplicar_barra_escura_windows(self.root)
+        _configurar_estilo_treeview_dark()
 
         self.browser = BrowserWorker()
         self.navegador_aberto = False
@@ -187,6 +389,7 @@ class RoboInterface:
 
         self.grupo_ativo_nome = ""
         self.registros_relatorio = []
+        self.log_entries = []
         self.regras_nomes = self._carregar_regras_nomes()
 
         self.stats = {
@@ -200,6 +403,7 @@ class RoboInterface:
         self._construir_ui()
         self._atualizar_badge_api()
         self._atualizar_badge_fila()
+        self._registrar_logs_iniciais()
         self.root.protocol("WM_DELETE_WINDOW", self._ao_fechar)
 
         threading.Thread(target=self._limpeza_automatica_7_dias, daemon=True).start()
@@ -207,6 +411,14 @@ class RoboInterface:
 
         if not ai_validator.obter_chave_atual():
             self.root.after(600, self.abrir_config_api)
+
+    def _registrar_logs_iniciais(self):
+        self._log(f"[SISTEMA] TradeFlow iniciado com sucesso (v{self.versao_local})")
+        if ai_validator.obter_chave_atual():
+            self._log("[IA] Chave da API Gemini configurada (Chave OK)")
+        else:
+            self._log("[IA] Chave da API Gemini não configurada. Clique em 'Configurar Chave API'.")
+        self._log("[STATUS] Aguardando clique em '1. Abrir OneTrade e WhatsApp'...")
 
     # ---------------- Fila Persistente ----------------
     def _carregar_fila(self) -> dict:
@@ -328,7 +540,7 @@ class RoboInterface:
                     except Exception:
                         pass
         if removidos > 0:
-            self._log(f"Limpeza automática (> {DIAS_RETENCAO_FOTOS} dias): {removidos} arquivo(s) antigo(s) removido(s).")
+            self._log(f"[SISTEMA] Limpeza automática (> {DIAS_RETENCAO_FOTOS} dias): {removidos} arquivo(s) antigo(s) removido(s).")
 
     def apagar_fotos_enviadas(self):
         if self.running:
@@ -367,64 +579,187 @@ class RoboInterface:
         except Exception:
             pass
 
-        self._log(f"Limpeza manual: {apagadas} pasta(s) de lojas já enviadas removida(s).")
+        self._log(f"[SISTEMA] Limpeza manual: {apagadas} pasta(s) de lojas já enviadas removida(s).")
         messagebox.showinfo("Concluído", f"{apagadas} pasta(s) de fotos enviadas apagada(s) com sucesso!")
+
+    # ---------------- Helpers Visuais ----------------
+    def _criar_card(self, parent, titulo: str | None = None, pady=(6, 4)):
+        card = ctk.CTkFrame(
+            parent,
+            fg_color=COR_CARD,
+            border_width=1,
+            border_color=COR_CARD_BORDER,
+            corner_radius=12,
+        )
+        card.pack(fill="x", padx=14, pady=pady)
+        if titulo:
+            ctk.CTkLabel(
+                card,
+                text=titulo,
+                text_color=COR_TXT,
+                font=("Segoe UI", 12, "bold"),
+            ).pack(anchor="w", padx=14, pady=(10, 6))
+        return card
+
+    def _criar_pill_checkbox(self, parent, texto: str, variable: tk.BooleanVar, command=None):
+        pill = ctk.CTkFrame(
+            parent,
+            fg_color="#1D2B3D",
+            border_width=1,
+            border_color="#324966",
+            corner_radius=15,
+            height=28,
+        )
+        pill.pack(side="left", padx=(0, 8))
+        chk = ctk.CTkCheckBox(
+            pill,
+            text=texto,
+            variable=variable,
+            command=command,
+            checkbox_width=16,
+            checkbox_height=16,
+            corner_radius=4,
+            border_width=1,
+            fg_color="#3B82F6",
+            hover_color="#2563EB",
+            border_color="#537299",
+            text_color=COR_TXT,
+            font=("Segoe UI", 11),
+            width=10,
+        )
+        chk.pack(padx=(8, 10), pady=4)
+        return pill, chk
+
+    def _criar_btn_secundario(self, parent, texto: str, command, width: int = 0, **kwargs):
+        return ctk.CTkButton(
+            parent,
+            text=texto,
+            command=command,
+            width=width,
+            height=30,
+            corner_radius=8,
+            fg_color=COR_BTN,
+            hover_color=COR_BTN_HOVER,
+            border_width=1,
+            border_color=COR_BTN_BORDER,
+            text_color="#DCE7F5",
+            font=("Segoe UI", 11),
+            **kwargs,
+        )
 
     # ---------------- Construção da Interface ----------------
     def _construir_ui(self):
-        pad = {"padx": 12, "pady": 5}
+        # === 1. Conectividade & Chave API ===
+        card1 = self._criar_card(self.root, "🗔  1. Conectividade & Chave API", pady=(10, 5))
+        row1 = ctk.CTkFrame(card1, fg_color="transparent")
+        row1.pack(fill="x", padx=14, pady=(0, 12))
 
-        frame_cfg = ttk.LabelFrame(self.root, text="1. Navegador, Conversa do WhatsApp e Chave API")
-        frame_cfg.pack(fill="x", **pad)
+        self.btn_abrir = ctk.CTkButton(
+            row1,
+            text="🌐  1. Abrir OneTrade e WhatsApp",
+            command=self.abrir_navegadores,
+            height=34,
+            corner_radius=9,
+            fg_color="#237EE3",
+            hover_color="#1B6BC4",
+            text_color="#FFFFFF",
+            font=("Segoe UI", 12, "bold"),
+        )
+        self.btn_abrir.pack(side="left", padx=(0, 12))
 
-        self.btn_abrir = ttk.Button(frame_cfg, text="1. Abrir OneTrade e WhatsApp", command=self.abrir_navegadores)
-        self.btn_abrir.pack(side="left", padx=(8, 10), pady=8)
+        ctk.CTkLabel(
+            row1,
+            text="Conversa WhatsApp:",
+            text_color="#C7D6EA",
+            font=("Segoe UI", 11),
+        ).pack(side="left", padx=(0, 6))
 
-        ttk.Label(frame_cfg, text="Conversa WhatsApp:").pack(side="left", padx=(2, 4), pady=8)
-        self.lbl_grupo_ativo = ttk.Label(
-            frame_cfg,
+        self.box_grupo = ctk.CTkFrame(
+            row1,
+            fg_color=COR_INPUT,
+            border_width=1,
+            border_color=COR_BTN_BORDER,
+            corner_radius=8,
+            height=32,
+        )
+        self.box_grupo.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.box_grupo.pack_propagate(False)
+
+        self.lbl_grupo_ativo = ctk.CTkLabel(
+            self.box_grupo,
             text="(abra o grupo no WhatsApp Web)",
-            foreground="#6c757d",
-            font=("Segoe UI", 9, "bold"),
+            text_color=COR_TXT_MUTED,
+            font=("Segoe UI", 11),
+            anchor="w",
         )
-        self.lbl_grupo_ativo.pack(side="left", padx=(0, 6), pady=8)
+        self.lbl_grupo_ativo.pack(fill="both", expand=True, padx=10)
 
-        self.btn_ler_grupo = ttk.Button(frame_cfg, text="Ler Conversa", command=self.ler_conversa_aberta_manual)
-        self.btn_ler_grupo.pack(side="left", padx=4, pady=8)
+        self.btn_ler_grupo = self._criar_btn_secundario(row1, "🔍 Ler Conversa", self.ler_conversa_aberta_manual)
+        self.btn_ler_grupo.configure(height=32)
+        self.btn_ler_grupo.pack(side="left", padx=(0, 8))
 
-        self.lbl_api = ttk.Label(frame_cfg, text="IA: ...", font=("Segoe UI", 8, "bold"))
-        self.lbl_api.pack(side="right", padx=(4, 10), pady=8)
+        self.btn_config_api = self._criar_btn_secundario(row1, "🔑 Configurar Chave API", self.abrir_config_api)
+        self.btn_config_api.configure(height=32)
+        self.btn_config_api.pack(side="left", padx=(0, 8))
 
-        ttk.Button(frame_cfg, text="🔑 Configurar Chave API", command=self.abrir_config_api).pack(
-            side="right", padx=4, pady=8
+        self.badge_api_frame = ctk.CTkFrame(
+            row1,
+            fg_color="#163A30",
+            border_width=1,
+            border_color="#246B55",
+            corner_radius=15,
+            height=30,
         )
+        self.badge_api_frame.pack(side="right")
+        self.lbl_api = ctk.CTkLabel(
+            self.badge_api_frame,
+            text="✔ IA: Chave OK",
+            text_color="#4ADE80",
+            font=("Segoe UI", 11, "bold"),
+        )
+        self.lbl_api.pack(padx=12, pady=4)
 
-        frame_opcoes = ttk.LabelFrame(self.root, text="2. Regras de Coleta, Rigor da IA e Fluxo")
-        frame_opcoes.pack(fill="x", **pad)
-        frame_opcoes.columnconfigure(2, weight=1)
-
+        # === 2. Regras de Coleta, Rigor da IA e Fluxo ===
+        card2 = self._criar_card(self.root, "⚙  2. Regras de Coleta, Rigor da IA e Fluxo", pady=5)
         cfg_atual = config.carregar_config_runtime()
         ia_tipos_salvos = cfg_atual.get("IA_TIPOS_ATIVOS")
         if not isinstance(ia_tipos_salvos, list):
             ia_tipos_salvos = ["GIRO", "ANTES", "APOS", "OUTRO"]
         ia_set = {str(x).upper() for x in ia_tipos_salvos}
 
-        ttk.Label(frame_opcoes, text="Coletar / Enviar:").grid(row=0, column=0, sticky="w", padx=8, pady=5)
+        # Linha 2.1: Coletar / Enviar + Nomenclatura
+        r21 = ctk.CTkFrame(card2, fg_color="transparent")
+        r21.pack(fill="x", padx=14, pady=(0, 7))
+
+        ctk.CTkLabel(r21, text="Coletar / Enviar:", width=115, anchor="w", text_color="#C7D6EA", font=("Segoe UI", 11)).pack(side="left")
+
         self.var_giro = tk.BooleanVar(value=True)
         self.var_antes = tk.BooleanVar(value=True)
         self.var_apos = tk.BooleanVar(value=True)
         self.var_outro = tk.BooleanVar(value=True)
 
-        frame_tipos = ttk.Frame(frame_opcoes)
-        frame_tipos.grid(row=0, column=1, columnspan=2, sticky="w", pady=5)
-        ttk.Checkbutton(frame_tipos, text="Giro (1º)", variable=self.var_giro).pack(side="left", padx=5)
-        ttk.Checkbutton(frame_tipos, text="Antes (2º)", variable=self.var_antes).pack(side="left", padx=5)
-        ttk.Checkbutton(frame_tipos, text="Após (3º)", variable=self.var_apos).pack(side="left", padx=5)
-        ttk.Checkbutton(frame_tipos, text="Outros", variable=self.var_outro).pack(side="left", padx=5)
+        self._criar_pill_checkbox(r21, "Giro (1º)", self.var_giro)
+        self._criar_pill_checkbox(r21, "Antes (2º)", self.var_antes)
+        self._criar_pill_checkbox(r21, "Após (3º)", self.var_apos)
+        self._criar_pill_checkbox(r21, "Outros", self.var_outro)
 
-        ttk.Button(frame_opcoes, text="🔄 Nomenclatura (De → Para)", command=self.abrir_editor_nomes).grid(
-            row=0, column=3, sticky="e", padx=8, pady=5
-        )
+        ctk.CTkButton(
+            r21,
+            text="⇄  Nomenclatura (De → Para)",
+            command=self.abrir_editor_nomes,
+            height=30,
+            corner_radius=8,
+            fg_color="#1A3446",
+            hover_color="#23455C",
+            border_width=1,
+            border_color="#2B5673",
+            text_color="#67D8EE",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="right")
+
+        # Linha 2.2: Validar com IA + tipos da IA
+        r22 = ctk.CTkFrame(card2, fg_color="transparent")
+        r22.pack(fill="x", padx=14, pady=(0, 7))
 
         self.var_usar_ia = tk.BooleanVar(value=bool(cfg_atual.get("USAR_IA", True)))
         self.var_ia_giro = tk.BooleanVar(value=("GIRO" in ia_set))
@@ -432,136 +767,318 @@ class RoboInterface:
         self.var_ia_apos = tk.BooleanVar(value=("APOS" in ia_set))
         self.var_ia_outro = tk.BooleanVar(value=("OUTRO" in ia_set))
 
-        ttk.Checkbutton(
-            frame_opcoes,
+        ctk.CTkCheckBox(
+            r22,
             text="Validar com IA:",
             variable=self.var_usar_ia,
             command=self._atualizar_estado_checkboxes_ia,
-        ).grid(row=1, column=0, sticky="w", padx=8, pady=5)
+            width=115,
+            checkbox_width=16,
+            checkbox_height=16,
+            corner_radius=4,
+            fg_color="#3B82F6",
+            hover_color="#2563EB",
+            border_color="#537299",
+            text_color="#C7D6EA",
+            font=("Segoe UI", 11),
+        ).pack(side="left")
 
-        frame_tipos_ia = ttk.Frame(frame_opcoes)
-        frame_tipos_ia.grid(row=1, column=1, columnspan=3, sticky="w", pady=5)
-        self.chk_ia_giro = ttk.Checkbutton(frame_tipos_ia, text="Giro", variable=self.var_ia_giro, command=self._salvar_preferencias_ia)
-        self.chk_ia_antes = ttk.Checkbutton(frame_tipos_ia, text="Antes", variable=self.var_ia_antes, command=self._salvar_preferencias_ia)
-        self.chk_ia_apos = ttk.Checkbutton(frame_tipos_ia, text="Após / Depois", variable=self.var_ia_apos, command=self._salvar_preferencias_ia)
-        self.chk_ia_outro = ttk.Checkbutton(frame_tipos_ia, text="Outros", variable=self.var_ia_outro, command=self._salvar_preferencias_ia)
-        self.chk_ia_giro.pack(side="left", padx=5)
-        self.chk_ia_antes.pack(side="left", padx=5)
-        self.chk_ia_apos.pack(side="left", padx=5)
-        self.chk_ia_outro.pack(side="left", padx=5)
-        ttk.Label(
-            frame_tipos_ia,
+        self.pill_ia_giro, self.chk_ia_giro = self._criar_pill_checkbox(r22, "Giro", self.var_ia_giro, self._salvar_preferencias_ia)
+        self.pill_ia_antes, self.chk_ia_antes = self._criar_pill_checkbox(r22, "Antes", self.var_ia_antes, self._salvar_preferencias_ia)
+        self.pill_ia_apos, self.chk_ia_apos = self._criar_pill_checkbox(r22, "Após / Depois", self.var_ia_apos, self._salvar_preferencias_ia)
+        self.pill_ia_outro, self.chk_ia_outro = self._criar_pill_checkbox(r22, "Outros", self.var_ia_outro, self._salvar_preferencias_ia)
+
+        ctk.CTkLabel(
+            r22,
             text="(desmarcados são enviados sem passar pela IA)",
-            foreground="#6c757d",
-            font=("Segoe UI", 8),
-        ).pack(side="left", padx=(8, 0))
+            text_color=COR_TXT_MUTED,
+            font=("Segoe UI", 10),
+        ).pack(side="left", padx=(4, 0))
 
-        ttk.Label(frame_opcoes, text="Rigor da IA:").grid(row=2, column=0, sticky="w", padx=8, pady=5)
-        frame_rigor = ttk.Frame(frame_opcoes)
-        frame_rigor.grid(row=2, column=1, columnspan=2, sticky="w", padx=4, pady=5)
+        # Linha 2.3: Rigor da IA + Configurar Critérios
+        r23 = ctk.CTkFrame(card2, fg_color="transparent")
+        r23.pack(fill="x", padx=14, pady=(0, 7))
+
+        ctk.CTkLabel(r23, text="Rigor da IA:", width=115, anchor="w", text_color="#C7D6EA", font=("Segoe UI", 11)).pack(side="left")
         nivel_salvo = ai_validator.carregar_criterios_salvos().get("nivel", "Padrão da Equipe")
         self.var_rigor = tk.StringVar(value=nivel_salvo)
-        self.combo_rigor = ttk.Combobox(
-            frame_rigor,
-            textvariable=self.var_rigor,
+        self.combo_rigor = ctk.CTkOptionMenu(
+            r23,
+            variable=self.var_rigor,
             values=["Flexível", "Padrão da Equipe", "Rigoroso", "Personalizado"],
-            state="readonly",
-            width=18,
+            command=self._ao_mudar_rigor,
+            width=185,
+            height=30,
+            corner_radius=8,
+            fg_color="#233145",
+            button_color="#2A3B54",
+            button_hover_color="#354B6B",
+            dropdown_fg_color="#1A2433",
+            dropdown_hover_color="#2A3B54",
+            text_color=COR_TXT,
+            font=("Segoe UI", 11),
         )
-        self.combo_rigor.pack(side="left", padx=2)
-        self.combo_rigor.bind("<<ComboboxSelected>>", self._ao_mudar_rigor)
+        self.combo_rigor.pack(side="left")
 
-        ttk.Button(frame_opcoes, text="Configurar Critérios da IA...", command=self.abrir_editor_criterios).grid(
-            row=2, column=3, sticky="e", padx=8, pady=5
-        )
+        self._criar_btn_secundario(r23, "⚙  Configurar Critérios da IA...", self.abrir_editor_criterios).pack(side="right")
+
+        # Linha 2.4: Revisar pastas + Simulação + Pausa + Máx Págs
+        r24 = ctk.CTkFrame(card2, fg_color="transparent")
+        r24.pack(fill="x", padx=14, pady=(2, 11))
 
         self.var_revisar_antes = tk.BooleanVar(value=False)
         self.var_simulacao = tk.BooleanVar(value=False)
 
-        frame_fluxo = ttk.Frame(frame_opcoes)
-        frame_fluxo.grid(row=3, column=0, columnspan=4, sticky="w", padx=8, pady=6)
-
-        ttk.Checkbutton(
-            frame_fluxo,
+        ctk.CTkCheckBox(
+            r24,
             text="Revisar pastas antes de enviar (arrastar reprovadas → aprovadas)",
             variable=self.var_revisar_antes,
+            checkbox_width=16,
+            checkbox_height=16,
+            corner_radius=4,
+            fg_color="#3B82F6",
+            border_color="#537299",
+            text_color="#C7D6EA",
+            font=("Segoe UI", 11),
         ).pack(side="left", padx=(0, 16))
 
-        ttk.Checkbutton(
-            frame_fluxo,
+        ctk.CTkCheckBox(
+            r24,
             text="Modo Simulação (Não envia)",
             variable=self.var_simulacao,
+            checkbox_width=16,
+            checkbox_height=16,
+            corner_radius=4,
+            fg_color="#3B82F6",
+            border_color="#537299",
+            text_color="#C7D6EA",
+            font=("Segoe UI", 11),
         ).pack(side="left", padx=(0, 16))
 
-        ttk.Label(frame_fluxo, text="Pausa (s):").pack(side="left")
+        ctk.CTkLabel(r24, text="Pausa:", text_color="#C7D6EA", font=("Segoe UI", 11)).pack(side="left", padx=(0, 5))
         self.var_pausa = tk.IntVar(value=cfg_atual.get("PAUSA_ENTRE_LOJAS_SEGUNDOS", 5))
-        ttk.Spinbox(frame_fluxo, from_=1, to=120, textvariable=self.var_pausa, width=4).pack(side="left", padx=(3, 12))
+        DarkStepper(r24, self.var_pausa, minimo=1, maximo=120, width=74).pack(side="left")
+        ctk.CTkLabel(r24, text="s", text_color=COR_TXT_MUTED, font=("Segoe UI", 11)).pack(side="left", padx=(4, 14))
 
-        ttk.Label(frame_fluxo, text="Máx. Págs (0=todas):").pack(side="left")
+        ctk.CTkLabel(r24, text="Máx. Págs (0=todas):", text_color="#C7D6EA", font=("Segoe UI", 11)).pack(side="left", padx=(0, 5))
         self.var_max_pag = tk.IntVar(value=0)
-        ttk.Spinbox(frame_fluxo, from_=0, to=500, textvariable=self.var_max_pag, width=4).pack(side="left", padx=3)
+        DarkStepper(r24, self.var_max_pag, minimo=0, maximo=500, width=74).pack(side="left")
 
         self._atualizar_estado_checkboxes_ia(salvar=False)
 
-        frame_ctrl = ttk.LabelFrame(self.root, text="3. Execução e Ferramentas")
-        frame_ctrl.pack(fill="x", **pad)
+        # === 3. Execução e Ferramentas ===
+        card3 = self._criar_card(self.root, "▷  3. Execução e Ferramentas", pady=5)
 
-        linha1 = ttk.Frame(frame_ctrl)
-        linha1.pack(fill="x", padx=6, pady=4)
+        r31 = ctk.CTkFrame(card3, fg_color="transparent")
+        r31.pack(fill="x", padx=14, pady=(0, 8))
 
-        self.btn_iniciar = ttk.Button(linha1, text="2. Iniciar / Retomar", command=self.iniciar_envio, state="disabled")
-        self.btn_iniciar.pack(side="left", padx=4)
+        self.btn_iniciar = ctk.CTkButton(
+            r31,
+            text="▶  2. Iniciar / Retomar",
+            command=self.iniciar_envio,
+            state="disabled",
+            height=34,
+            corner_radius=9,
+            fg_color="#1A9C6E",
+            hover_color="#14805A",
+            text_color="#FFFFFF",
+            text_color_disabled="#8BB9A8",
+            font=("Segoe UI", 12, "bold"),
+        )
+        self.btn_iniciar.pack(side="left", padx=(0, 8))
 
-        self.btn_pausar = ttk.Button(linha1, text="Pausar", command=self.alternar_pausa, state="disabled")
-        self.btn_pausar.pack(side="left", padx=4)
+        self.btn_pausar = ctk.CTkButton(
+            r31,
+            text="⏸  Pausar",
+            command=self.alternar_pausa,
+            state="disabled",
+            width=96,
+            height=34,
+            corner_radius=9,
+            fg_color="#4B4026",
+            hover_color="#5E5030",
+            border_width=1,
+            border_color="#736034",
+            text_color="#F2C14E",
+            text_color_disabled="#9E8B5C",
+            font=("Segoe UI", 11, "bold"),
+        )
+        self.btn_pausar.pack(side="left", padx=(0, 8))
 
-        self.btn_parar = ttk.Button(linha1, text="Parar", command=self.solicitar_parada, state="disabled")
-        self.btn_parar.pack(side="left", padx=4)
+        self.btn_parar = ctk.CTkButton(
+            r31,
+            text="■  Parar",
+            command=self.solicitar_parada,
+            state="disabled",
+            width=92,
+            height=34,
+            corner_radius=9,
+            fg_color="#4E252D",
+            hover_color="#632E38",
+            border_width=1,
+            border_color="#7A3643",
+            text_color="#F87171",
+            text_color_disabled="#9E626B",
+            font=("Segoe UI", 11, "bold"),
+        )
+        self.btn_parar.pack(side="left")
 
-        self.lbl_status = ttk.Label(linha1, text="Status: Aguardando abertura", foreground="#0a58ca", font=("Segoe UI", 9, "bold"))
-        self.lbl_status.pack(side="right", padx=8)
+        self.badge_status_frame = ctk.CTkFrame(
+            r31,
+            fg_color="#18304B",
+            border_width=1,
+            border_color="#28517D",
+            corner_radius=15,
+            height=30,
+        )
+        self.badge_status_frame.pack(side="right")
+        self.lbl_status = ctk.CTkLabel(
+            self.badge_status_frame,
+            text="●  Status: Aguardando abertura",
+            text_color="#60A5FA",
+            font=("Segoe UI", 11, "bold"),
+        )
+        self.lbl_status.pack(padx=12, pady=4)
 
-        linha2 = ttk.Frame(frame_ctrl)
-        linha2.pack(fill="x", padx=6, pady=(2, 6))
+        r32 = ctk.CTkFrame(card3, fg_color="transparent")
+        r32.pack(fill="x", padx=14, pady=(0, 12))
 
-        self.btn_fila = ttk.Button(linha2, text="📋 Fila e Histórico", command=self.abrir_fila_historico)
-        self.btn_fila.pack(side="left", padx=3)
+        self.btn_fila = self._criar_btn_secundario(r32, "📋 Fila e Histórico", self.abrir_fila_historico)
+        self.btn_fila.pack(side="left", padx=(0, 6))
 
-        ttk.Button(linha2, text="Pasta Aprovadas", command=lambda: self.abrir_pasta(config.DOWNLOADS_DIR)).pack(side="left", padx=3)
-        ttk.Button(linha2, text="Pasta Reprovadas", command=lambda: self.abrir_pasta(config.REPROVADAS_DIR)).pack(side="left", padx=3)
-        ttk.Button(linha2, text="Exportar CSV", command=self.exportar_relatorio).pack(side="left", padx=3)
-        ttk.Button(linha2, text="Atualizações (GitHub)", command=self.abrir_config_atualizacao).pack(side="left", padx=3)
+        self._criar_btn_secundario(r32, "📂 Pasta Aprovadas", lambda: self.abrir_pasta(config.DOWNLOADS_DIR)).pack(side="left", padx=(0, 6))
+        self._criar_btn_secundario(r32, "📂 Pasta Reprovadas", lambda: self.abrir_pasta(config.REPROVADAS_DIR)).pack(side="left", padx=(0, 6))
+        self._criar_btn_secundario(r32, "⬇ Exportar CSV", self.exportar_relatorio).pack(side="left", padx=(0, 6))
+        self._criar_btn_secundario(r32, "🌐 Atualizações (GitHub)", self.abrir_config_atualizacao).pack(side="left", padx=(0, 6))
 
-        self.btn_apagar_enviadas = ttk.Button(linha2, text="Apagar Fotos Enviadas", command=self.apagar_fotos_enviadas)
-        self.btn_apagar_enviadas.pack(side="right", padx=3)
+        self.btn_apagar_enviadas = self._criar_btn_secundario(r32, "✕ Apagar Fotos Enviadas", self.apagar_fotos_enviadas)
+        self.btn_apagar_enviadas.pack(side="right")
 
-        self.btn_limpar_hist = ttk.Button(linha2, text="Limpar Histórico", command=self.limpar_historico)
-        self.btn_limpar_hist.pack(side="right", padx=3)
+        self.btn_limpar_hist = self._criar_btn_secundario(r32, "🗑 Limpar Histórico", self.limpar_historico)
+        self.btn_limpar_hist.pack(side="right", padx=(0, 6))
 
-        frame_stats = ttk.LabelFrame(self.root, text="Resumo em Tempo Real")
-        frame_stats.pack(fill="x", **pad)
+        # === 4. Resumo em Tempo Real (5 KPI Cards coloridos) ===
+        ctk.CTkLabel(
+            self.root,
+            text="Resumo em Tempo Real",
+            text_color=COR_TXT,
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="w", padx=16, pady=(6, 4))
+
+        frame_stats = ctk.CTkFrame(self.root, fg_color="transparent")
+        frame_stats.pack(fill="x", padx=14, pady=(0, 6))
 
         self.lbl_cards = {}
         definicao_cards = [
-            ("paginas", "Páginas Lidas"),
-            ("lojas_total", "Lojas Filtradas"),
-            ("aprovadas", "Fotos Aprovadas"),
-            ("reprovadas", "Fotos Reprovadas"),
-            ("enviadas", "Lojas Concluídas"),
+            ("paginas", "📄  Páginas Lidas", "#1A273B", "#2C476F", "#5BA4F5"),
+            ("lojas_total", "🏪  Lojas Filtradas", "#23213D", "#453C7A", "#C084FC"),
+            ("aprovadas", "🖼  Fotos Aprovadas", "#152E2A", "#225B4E", "#34D399"),
+            ("reprovadas", "⚠  Fotos Reprovadas", "#311E24", "#63303B", "#F59E0B"),
+            ("enviadas", "🏆  Lojas Concluídas", "#162C36", "#235466", "#38BDF8"),
         ]
-        for idx, (chave, titulo) in enumerate(definicao_cards):
-            box = ttk.Frame(frame_stats)
-            box.grid(row=0, column=idx, padx=22, pady=6)
-            ttk.Label(box, text=titulo, font=("Segoe UI", 9)).pack()
-            lbl_val = ttk.Label(box, text="0", font=("Segoe UI", 14, "bold"))
-            lbl_val.pack()
+        for idx, (chave, titulo, bg_c, bd_c, num_c) in enumerate(definicao_cards):
+            frame_stats.columnconfigure(idx, weight=1, uniform="kpi")
+            kpi = ctk.CTkFrame(
+                frame_stats,
+                fg_color=bg_c,
+                border_width=1,
+                border_color=bd_c,
+                corner_radius=12,
+                height=78,
+            )
+            kpi.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 6, 0))
+            kpi.pack_propagate(False)
+
+            ctk.CTkLabel(
+                kpi,
+                text=titulo,
+                text_color="#C8D6E8",
+                font=("Segoe UI", 11),
+                anchor="w",
+            ).pack(anchor="w", padx=14, pady=(11, 2))
+
+            lbl_val = ctk.CTkLabel(
+                kpi,
+                text="0",
+                text_color=num_c,
+                font=("Segoe UI", 22, "bold"),
+                anchor="w",
+            )
+            lbl_val.pack(anchor="w", padx=14, pady=(0, 8))
             self.lbl_cards[chave] = lbl_val
 
-        frame_log = ttk.LabelFrame(self.root, text="Log de Atividades")
-        frame_log.pack(fill="both", expand=True, **pad)
+        # === 5. Log de Atividades ===
+        ctk.CTkLabel(
+            self.root,
+            text="Log de Atividades",
+            text_color=COR_TXT,
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="w", padx=16, pady=(4, 4))
 
-        self.txt_log = scrolledtext.ScrolledText(frame_log, height=13, state="disabled", font=("Consolas", 9))
-        self.txt_log.pack(fill="both", expand=True, padx=8, pady=8)
+        card_log = ctk.CTkFrame(
+            self.root,
+            fg_color=COR_CARD,
+            border_width=1,
+            border_color=COR_CARD_BORDER,
+            corner_radius=12,
+        )
+        card_log.pack(fill="both", expand=True, padx=14, pady=(0, 12))
+
+        topo_log = ctk.CTkFrame(card_log, fg_color="transparent")
+        topo_log.pack(fill="x", padx=12, pady=(8, 6))
+
+        ctk.CTkLabel(
+            topo_log,
+            text="●  Log do Sistema",
+            text_color="#34D399",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="left")
+
+        self.var_filtro_log = tk.StringVar(value="Todos")
+        ctk.CTkOptionMenu(
+            topo_log,
+            variable=self.var_filtro_log,
+            values=["Todos", "Sistema / Status", "IA / Fotos", "WhatsApp", "Erros / Alertas"],
+            command=lambda _v: self._reconstruir_log_filtrado(),
+            width=140,
+            height=26,
+            corner_radius=7,
+            fg_color="#233145",
+            button_color="#2A3B54",
+            button_hover_color="#354B6B",
+            dropdown_fg_color="#1A2433",
+            dropdown_hover_color="#2A3B54",
+            text_color=COR_TXT,
+            font=("Segoe UI", 10),
+        ).pack(side="right")
+
+        ctk.CTkLabel(
+            topo_log,
+            text="Filtro:",
+            text_color=COR_TXT_MUTED,
+            font=("Segoe UI", 10),
+        ).pack(side="right", padx=(0, 6))
+
+        self.txt_log = ctk.CTkTextbox(
+            card_log,
+            fg_color="#101720",
+            border_width=1,
+            border_color="#233245",
+            corner_radius=8,
+            text_color="#D3E0F0",
+            font=("Consolas", 11),
+            wrap="word",
+            state="disabled",
+        )
+        self.txt_log.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+
+        self.txt_log.tag_config("time", foreground="#6E84A1")
+        self.txt_log.tag_config("sistema", foreground="#60A5FA")
+        self.txt_log.tag_config("ia", foreground="#C084FC")
+        self.txt_log.tag_config("ok", foreground="#34D399")
+        self.txt_log.tag_config("warn", foreground="#FBBF24")
+        self.txt_log.tag_config("err", foreground="#F87171")
+        self.txt_log.tag_config("normal", foreground="#D3E0F0")
 
     # ---------------- Painel de Fila e Histórico Persistente ----------------
     @staticmethod
@@ -572,60 +1089,70 @@ class RoboInterface:
         return (0, 0, 0)
 
     def abrir_fila_historico(self):
-        win = tk.Toplevel(self.root)
+        win = ctk.CTkToplevel(self.root)
         win.title("Fila Atual e Histórico Persistente")
-        win.geometry("800x530")
-        win.minsize(690, 440)
+        win.geometry("840x560")
+        win.minsize(720, 460)
+        win.configure(fg_color=COR_BG)
         win.transient(self.root)
+        _aplicar_barra_escura_windows(win)
 
-        nb = ttk.Notebook(win)
-        nb.pack(fill="both", expand=True, padx=10, pady=10)
+        tabs = ctk.CTkTabview(
+            win,
+            fg_color=COR_CARD,
+            border_width=1,
+            border_color=COR_CARD_BORDER,
+            corner_radius=12,
+            segmented_button_fg_color="#121A24",
+            segmented_button_selected_color="#237EE3",
+            segmented_button_selected_hover_color="#1B6BC4",
+            segmented_button_unselected_color="#1A2433",
+            segmented_button_unselected_hover_color="#253449",
+        )
+        tabs.pack(fill="both", expand=True, padx=12, pady=(10, 8))
+
+        tab_fila = tabs.add("📋 Fila do Último Lote (Persistente)")
+        tab_hist = tabs.add("✅ Histórico Completo (Enviados)")
 
         # --- Aba 1: Fila Atual ---
-        tab_fila = ttk.Frame(nb)
-        nb.add(tab_fila, text="📋 Fila do Último Lote (Persistente)")
+        topo_f = ctk.CTkFrame(tab_fila, fg_color="transparent")
+        topo_f.pack(fill="x", padx=8, pady=(4, 8))
 
-        topo_f = ttk.Frame(tab_fila)
-        topo_f.pack(fill="x", padx=8, pady=(8, 4))
-
-        lbl_resumo_f = ttk.Label(topo_f, text="", font=("Segoe UI", 9, "bold"))
+        lbl_resumo_f = ctk.CTkLabel(topo_f, text="", text_color=COR_TXT, font=("Segoe UI", 11, "bold"))
         lbl_resumo_f.pack(side="left")
 
         var_filtro_f = tk.StringVar(value="Todas")
-        ttk.Label(topo_f, text="Mostrar:").pack(side="right", padx=(8, 4))
-        cb_filtro = ttk.Combobox(
+        cb_filtro = ctk.CTkOptionMenu(
             topo_f,
-            textvariable=var_filtro_f,
+            variable=var_filtro_f,
             values=["Todas", "Pendentes", "Enviadas"],
-            state="readonly",
-            width=12,
+            width=125,
+            height=28,
+            fg_color=COR_BTN,
+            button_color="#2D3F59",
+            dropdown_fg_color=COR_CARD,
         )
         cb_filtro.pack(side="right")
+        ctk.CTkLabel(topo_f, text="Mostrar:", text_color=COR_TXT_MUTED, font=("Segoe UI", 11)).pack(side="right", padx=(8, 6))
+
+        frame_tf = ctk.CTkFrame(tab_fila, fg_color="#121A24", border_width=1, border_color=COR_CARD_BORDER, corner_radius=8)
+        frame_tf.pack(fill="both", expand=True, padx=8, pady=(0, 6))
 
         cols_f = ("status", "loja", "data", "fotos", "grupo")
-        titulos_f = {
-            "status": "Status",
-            "loja": "Loja",
-            "data": "Data",
-            "fotos": "Fotos",
-            "grupo": "Grupo",
-        }
+        titulos_f = {"status": "Status", "loja": "Loja", "data": "Data", "fotos": "Fotos", "grupo": "Grupo"}
         sort_f = {"col": None, "desc": False}
 
-        tree_f = ttk.Treeview(tab_fila, columns=cols_f, show="headings", height=13)
+        tree_f = ttk.Treeview(frame_tf, columns=cols_f, show="headings", style="Dark.Treeview")
         tree_f.column("status", width=115, anchor="center")
-        tree_f.column("loja", width=270)
+        tree_f.column("loja", width=285)
         tree_f.column("data", width=100, anchor="center")
         tree_f.column("fotos", width=70, anchor="center")
-        tree_f.column("grupo", width=180)
+        tree_f.column("grupo", width=185)
 
-        sb_f = ttk.Scrollbar(tab_fila, orient="vertical", command=tree_f.yview)
+        sb_f = ttk.Scrollbar(frame_tf, orient="vertical", command=tree_f.yview)
         tree_f.configure(yscrollcommand=sb_f.set)
-        tree_f.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=4)
-        sb_f.pack(side="right", fill="y", padx=(0, 8), pady=4)
-
-        barra_f = ttk.Frame(win)
-        barra_f.pack(fill="x", padx=12, pady=(0, 10))
+        tree_f.pack(side="left", fill="both", expand=True, padx=(2, 0), pady=2)
+        sb_f.pack(side="right", fill="y", pady=2)
 
         def _atualizar_headers_f():
             for c in cols_f:
@@ -682,60 +1209,43 @@ class RoboInterface:
             for r in linhas:
                 tree_f.insert("", "end", values=(r["status"], r["loja"], r["data"], r["fotos"], r["grupo"]))
 
-        cb_filtro.bind("<<ComboboxSelected>>", _render_fila)
+        cb_filtro.configure(command=_render_fila)
 
-        def _retomar_pendentes():
-            if self.running:
-                messagebox.showwarning("Em execução", "Já existe um envio em andamento.", parent=win)
-                return
-            fila = self._carregar_fila()
-            pendentes = [i for i in fila.get("itens", []) if i.get("status") == "PENDENTE"]
-            if not pendentes:
-                messagebox.showinfo("Fila Concluída", "Não há lojas pendentes na fila salva.", parent=win)
-                return
-            win.destroy()
-            self.iniciar_envio(retomar_fila=True)
+        # --- Aba 2: Histórico Completo ---
+        topo_h = ctk.CTkFrame(tab_hist, fg_color="transparent")
+        topo_h.pack(fill="x", padx=8, pady=(4, 8))
 
-        def _limpar_fila():
-            if self.running:
-                messagebox.showwarning("Em execução", "Pause ou pare o envio antes de limpar a fila.", parent=win)
-                return
-            if not messagebox.askyesno("Limpar Fila", "Deseja limpar a lista de lojas salvas da fila atual?", parent=win):
-                return
-            self._salvar_fila({"grupo": "", "atualizado_em": "", "itens": []})
-            _render_fila()
-
-        ttk.Button(barra_f, text="▶ Retomar Pendentes (Sem Reler OneTrade)", command=_retomar_pendentes).pack(side="left", padx=(0, 6))
-        ttk.Button(barra_f, text="🗑 Limpar Fila", command=_limpar_fila).pack(side="left", padx=4)
-        ttk.Button(barra_f, text="Atualizar", command=_render_fila).pack(side="left", padx=4)
-        ttk.Button(barra_f, text="Fechar", command=win.destroy).pack(side="right")
-
-        # --- Aba 2: Histórico Completo (enviados.json) ---
-        tab_hist = ttk.Frame(nb)
-        nb.add(tab_hist, text="✅ Histórico Completo (Enviados)")
-
-        topo_h = ttk.Frame(tab_hist)
-        topo_h.pack(fill="x", padx=8, pady=(8, 4))
-        ttk.Label(topo_h, text="Buscar loja/grupo:").pack(side="left", padx=(0, 6))
+        ctk.CTkLabel(topo_h, text="Buscar loja/grupo:", text_color=COR_TXT_MUTED, font=("Segoe UI", 11)).pack(side="left", padx=(0, 6))
         var_busca_h = tk.StringVar()
-        ttk.Entry(topo_h, textvariable=var_busca_h, width=34).pack(side="left")
-        ttk.Label(topo_h, text="(clique no título da coluna para ordenar)", foreground="#6c757d", font=("Segoe UI", 8)).pack(side="left", padx=10)
-        lbl_total_h = ttk.Label(topo_h, text="", font=("Segoe UI", 9, "bold"))
+        ctk.CTkEntry(
+            topo_h,
+            textvariable=var_busca_h,
+            width=260,
+            height=28,
+            fg_color=COR_INPUT,
+            border_color=COR_BTN_BORDER,
+            text_color=COR_TXT,
+        ).pack(side="left")
+        ctk.CTkLabel(topo_h, text="(clique no título para ordenar)", text_color=COR_TXT_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=10)
+        lbl_total_h = ctk.CTkLabel(topo_h, text="", text_color="#60A5FA", font=("Segoe UI", 11, "bold"))
         lbl_total_h.pack(side="right")
+
+        frame_th = ctk.CTkFrame(tab_hist, fg_color="#121A24", border_width=1, border_color=COR_CARD_BORDER, corner_radius=8)
+        frame_th.pack(fill="both", expand=True, padx=8, pady=(0, 6))
 
         cols_h = ("grupo", "loja", "data")
         titulos_h = {"grupo": "Grupo", "loja": "Loja", "data": "Data"}
         sort_h = {"col": "data", "desc": True}
 
-        tree_h = ttk.Treeview(tab_hist, columns=cols_h, show="headings", height=13)
-        tree_h.column("grupo", width=220)
-        tree_h.column("loja", width=360)
+        tree_h = ttk.Treeview(frame_th, columns=cols_h, show="headings", style="Dark.Treeview")
+        tree_h.column("grupo", width=230)
+        tree_h.column("loja", width=380)
         tree_h.column("data", width=115, anchor="center")
 
-        sb_h = ttk.Scrollbar(tab_hist, orient="vertical", command=tree_h.yview)
+        sb_h = ttk.Scrollbar(frame_th, orient="vertical", command=tree_h.yview)
         tree_h.configure(yscrollcommand=sb_h.set)
-        tree_h.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=4)
-        sb_h.pack(side="right", fill="y", padx=(0, 8), pady=4)
+        tree_h.pack(side="left", fill="both", expand=True, padx=(2, 0), pady=2)
+        sb_h.pack(side="right", fill="y", pady=2)
 
         def _atualizar_headers_h():
             for c in cols_h:
@@ -783,6 +1293,45 @@ class RoboInterface:
             lbl_total_h.configure(text=f"{len(linhas)} registro(s)")
 
         var_busca_h.trace_add("write", _render_hist)
+
+        barra_f = ctk.CTkFrame(win, fg_color="transparent")
+        barra_f.pack(fill="x", padx=12, pady=(0, 12))
+
+        def _retomar_pendentes():
+            if self.running:
+                messagebox.showwarning("Em execução", "Já existe um envio em andamento.", parent=win)
+                return
+            fila = self._carregar_fila()
+            pendentes = [i for i in fila.get("itens", []) if i.get("status") == "PENDENTE"]
+            if not pendentes:
+                messagebox.showinfo("Fila Concluída", "Não há lojas pendentes na fila salva.", parent=win)
+                return
+            win.destroy()
+            self.iniciar_envio(retomar_fila=True)
+
+        def _limpar_fila():
+            if self.running:
+                messagebox.showwarning("Em execução", "Pause ou pare o envio antes de limpar a fila.", parent=win)
+                return
+            if not messagebox.askyesno("Limpar Fila", "Deseja limpar a lista de lojas salvas da fila atual?", parent=win):
+                return
+            self._salvar_fila({"grupo": "", "atualizado_em": "", "itens": []})
+            _render_fila()
+
+        ctk.CTkButton(
+            barra_f,
+            text="▶  Retomar Pendentes (Sem Reler OneTrade)",
+            command=_retomar_pendentes,
+            height=32,
+            corner_radius=8,
+            fg_color="#1A9C6E",
+            hover_color="#14805A",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="left", padx=(0, 8))
+        self._criar_btn_secundario(barra_f, "🗑 Limpar Fila", _limpar_fila).pack(side="left", padx=(0, 6))
+        self._criar_btn_secundario(barra_f, "↻ Atualizar", lambda: (_render_fila(), _render_hist())).pack(side="left")
+        self._criar_btn_secundario(barra_f, "Fechar", win.destroy, width=90).pack(side="right")
+
         _render_fila()
         _render_hist()
 
@@ -791,16 +1340,24 @@ class RoboInterface:
         self.grupo_ativo_nome = (nome or "").strip()
         if not self.grupo_ativo_nome:
             texto = "(abra o grupo no WhatsApp Web)"
-            cor = "#6c757d"
+            cor = COR_TXT_MUTED
+            borda = COR_BTN_BORDER
         else:
-            curto = self.grupo_ativo_nome if len(self.grupo_ativo_nome) <= 32 else self.grupo_ativo_nome[:31] + "…"
+            curto = self.grupo_ativo_nome if len(self.grupo_ativo_nome) <= 34 else self.grupo_ativo_nome[:33] + "…"
             if bloqueado:
                 texto = f"⛔ {curto}"
-                cor = "#dc3545"
+                cor = "#F87171"
+                borda = "#7A3643"
             else:
                 texto = f"📌 {curto}"
-                cor = "#198754"
-        self._ui_safe(lambda t=texto, c=cor: self.lbl_grupo_ativo.configure(text=t, foreground=c))
+                cor = "#4ADE80"
+                borda = "#246B55"
+
+        def _upd():
+            self.lbl_grupo_ativo.configure(text=texto, text_color=cor)
+            self.box_grupo.configure(border_color=borda)
+
+        self._ui_safe(_upd)
 
     def ler_conversa_aberta_manual(self):
         if not self.navegador_aberto or not self.browser.verificar_navegador_ativo():
@@ -815,21 +1372,21 @@ class RoboInterface:
                 reabriu = self.browser.garantir_aba_whats()
                 if reabriu:
                     self._atualizar_label_grupo("")
-                    self._log("A aba do WhatsApp Web foi reaberta. Aguarde carregar e selecione o grupo.")
+                    self._log("[WHATSAPP] A aba do WhatsApp Web foi reaberta. Aguarde carregar e selecione o grupo.")
                     return
                 info = self.browser.run(lambda: whatsapp_sender.inspecionar_conversa_aberta(self.browser.page_whats))
                 if not info.get("whatsapp_pronto"):
                     self._atualizar_label_grupo("")
-                    self._log("WhatsApp Web ainda está carregando ou aguardando login.")
+                    self._log("[WHATSAPP] WhatsApp Web ainda está carregando ou aguardando login.")
                 elif not info.get("aberta"):
                     self._atualizar_label_grupo("")
-                    self._log("Nenhuma conversa aberta no momento na aba do WhatsApp Web.")
+                    self._log("[WHATSAPP] Nenhuma conversa aberta no momento na aba do WhatsApp Web.")
                 elif info.get("bloqueada"):
                     self._atualizar_label_grupo(info["nome"], bloqueado=True)
                     self._log(f"[ATENÇÃO] Conversa '{info['nome']}' está bloqueada para envio.")
                 else:
                     self._atualizar_label_grupo(info["nome"], bloqueado=False)
-                    self._log(f"Conversa ativa detectada no WhatsApp: '{info['nome']}'")
+                    self._log(f"[WHATSAPP] Conversa ativa detectada: '{info['nome']}'")
             except Exception as e:
                 self._log(f"[ERRO] Não foi possível ler a conversa do WhatsApp: {e}")
 
@@ -851,7 +1408,7 @@ class RoboInterface:
             if ok:
                 return True
 
-            self._set_status("Envio travado: volte para o grupo correto no WhatsApp!", "#dc3545")
+            self._set_status("Envio travado: volte para o grupo correto!", "#dc3545")
             self._log(f"[TRAVA DE SEGURANÇA] {motivo}")
 
             if self.closing:
@@ -887,10 +1444,16 @@ class RoboInterface:
     # ---------------- Janelas de Configuração e Atualização ----------------
     def _atualizar_badge_api(self):
         chave = ai_validator.obter_chave_atual()
-        if chave:
-            self._ui_safe(lambda: self.lbl_api.configure(text="IA: Chave OK", foreground="#198754"))
-        else:
-            self._ui_safe(lambda: self.lbl_api.configure(text="IA: Sem Chave", foreground="#dc3545"))
+
+        def _upd():
+            if chave:
+                self.badge_api_frame.configure(fg_color="#163A30", border_color="#246B55")
+                self.lbl_api.configure(text="✔ IA: Chave OK", text_color="#4ADE80")
+            else:
+                self.badge_api_frame.configure(fg_color="#451E26", border_color="#7A3643")
+                self.lbl_api.configure(text="✕ IA: Sem Chave", text_color="#F87171")
+
+        self._ui_safe(_upd)
 
     def _obter_tipos_ia_selecionados(self) -> set[str]:
         tipos = set()
@@ -914,78 +1477,112 @@ class RoboInterface:
             pass
 
     def _atualizar_estado_checkboxes_ia(self, salvar: bool = True):
-        estado = "normal" if self.var_usar_ia.get() else "disabled"
-        for chk in (self.chk_ia_giro, self.chk_ia_antes, self.chk_ia_apos, self.chk_ia_outro):
+        ativo = bool(self.var_usar_ia.get())
+        estado = "normal" if ativo else "disabled"
+        cor_borda = "#324966" if ativo else "#243142"
+        cor_bg = "#1D2B3D" if ativo else "#16202D"
+        for pill, chk in (
+            (self.pill_ia_giro, self.chk_ia_giro),
+            (self.pill_ia_antes, self.chk_ia_antes),
+            (self.pill_ia_apos, self.chk_ia_apos),
+            (self.pill_ia_outro, self.chk_ia_outro),
+        ):
             chk.configure(state=estado)
+            pill.configure(fg_color=cor_bg, border_color=cor_borda)
         if salvar:
             self._salvar_preferencias_ia()
 
-    def _ao_mudar_rigor(self, _event=None):
+    def _ao_mudar_rigor(self, _valor=None):
         nivel = self.var_rigor.get()
         ai_validator.salvar_nivel_rigor(nivel)
-        self._log(f"Nível de rigor da IA alterado para: {nivel}")
+        self._log(f"[IA] Nível de rigor alterado para: {nivel}")
 
     def abrir_config_api(self):
-        win = tk.Toplevel(self.root)
+        win = ctk.CTkToplevel(self.root)
         win.title("Configurar Chave API do Google Gemini")
-        win.geometry("610x410")
+        win.geometry("630x420")
         win.resizable(False, False)
+        win.configure(fg_color=COR_BG)
         win.transient(self.root)
         win.grab_set()
+        _aplicar_barra_escura_windows(win)
 
-        frame_tut = ttk.LabelFrame(win, text="Como criar sua chave gratuita em 1 minuto")
-        frame_tut.pack(fill="x", padx=14, pady=(12, 8))
-
+        c_tut = self._criar_card(win, "Como criar sua chave gratuita em 1 minuto", pady=(12, 8))
         tutorial = (
             "1. Clique no botão abaixo para abrir o Google AI Studio (faça login com seu Gmail).\n"
             "2. Clique no botão azul 'Create API key' (Criar chave de API).\n"
             "3. Selecione qualquer projeto ou clique em 'Create API key in new project'.\n"
             "4. Copie a chave gerada, cole no campo abaixo e clique em 'Testar e Salvar'."
         )
-        ttk.Label(frame_tut, text=tutorial, justify="left", font=("Segoe UI", 9)).pack(anchor="w", padx=10, pady=8)
-
-        ttk.Button(
-            frame_tut,
-            text="🌐 Abrir Google AI Studio (aistudio.google.com/apikey)",
+        ctk.CTkLabel(c_tut, text=tutorial, justify="left", text_color="#C7D6EA", font=("Segoe UI", 11)).pack(
+            anchor="w", padx=14, pady=(0, 8)
+        )
+        ctk.CTkButton(
+            c_tut,
+            text="🌐  Abrir Google AI Studio (aistudio.google.com/apikey)",
             command=lambda: webbrowser.open(AI_STUDIO_URL),
-        ).pack(anchor="w", padx=10, pady=(0, 10))
+            height=30,
+            fg_color="#237EE3",
+            hover_color="#1B6BC4",
+        ).pack(anchor="w", padx=14, pady=(0, 12))
 
-        frame_key = ttk.LabelFrame(win, text="Sua Chave da API")
-        frame_key.pack(fill="x", padx=14, pady=6)
-
+        c_key = self._criar_card(win, "Sua Chave da API", pady=(0, 8))
         var_chave = tk.StringVar(value=ai_validator.obter_chave_atual())
         var_mostrar = tk.BooleanVar(value=False)
 
-        entry_key = ttk.Entry(frame_key, textvariable=var_chave, width=68, show="*")
-        entry_key.pack(padx=10, pady=(10, 4), fill="x")
+        entry_key = ctk.CTkEntry(
+            c_key,
+            textvariable=var_chave,
+            show="*",
+            height=34,
+            fg_color=COR_INPUT,
+            border_color=COR_BTN_BORDER,
+            text_color=COR_TXT,
+            font=("Consolas", 11),
+        )
+        entry_key.pack(fill="x", padx=14, pady=(0, 8))
 
         def _toggle_show():
             entry_key.configure(show="" if var_mostrar.get() else "*")
 
-        ttk.Checkbutton(frame_key, text="Mostrar chave digitada", variable=var_mostrar, command=_toggle_show).pack(
-            anchor="w", padx=10, pady=(0, 8)
-        )
+        ctk.CTkCheckBox(
+            c_key,
+            text="Mostrar chave digitada",
+            variable=var_mostrar,
+            command=_toggle_show,
+            checkbox_width=16,
+            checkbox_height=16,
+            text_color=COR_TXT_MUTED,
+        ).pack(anchor="w", padx=14, pady=(0, 10))
 
-        lbl_feedback = ttk.Label(win, text="", font=("Segoe UI", 9, "bold"), wraplength=570)
-        lbl_feedback.pack(anchor="w", padx=16, pady=6)
+        lbl_feedback = ctk.CTkLabel(win, text="", font=("Segoe UI", 11, "bold"), wraplength=590)
+        lbl_feedback.pack(anchor="w", padx=18, pady=4)
 
-        barra = ttk.Frame(win)
+        barra = ctk.CTkFrame(win, fg_color="transparent")
         barra.pack(fill="x", padx=14, pady=10)
 
-        btn_testar = ttk.Button(barra, text="Testar e Salvar Chave")
-        btn_testar.pack(side="right", padx=(6, 0))
-        ttk.Button(barra, text="Fechar", command=win.destroy).pack(side="right")
+        btn_testar = ctk.CTkButton(
+            barra,
+            text="Testar e Salvar Chave",
+            height=34,
+            fg_color="#1A9C6E",
+            hover_color="#14805A",
+            font=("Segoe UI", 11, "bold"),
+        )
+        btn_testar.pack(side="right", padx=(8, 0))
+        self._criar_btn_secundario(barra, "Fechar", win.destroy, width=90).pack(side="right")
 
         def _testar_e_salvar():
             chave_digitada = var_chave.get().strip()
             if not chave_digitada:
-                lbl_feedback.configure(text="Cole sua chave antes de testar.", foreground="#dc3545")
+                lbl_feedback.configure(text="Cole sua chave antes de testar.", text_color="#F87171")
                 return
             btn_testar.configure(state="disabled")
-            lbl_feedback.configure(text="Testando conexão com o Google Gemini...", foreground="#0a58ca")
+            lbl_feedback.configure(text="Testando conexão com o Google Gemini...", text_color="#60A5FA")
 
             def _worker():
                 ok, msg = ai_validator.testar_chave_api(chave_digitada)
+
                 def _fim():
                     if not win.winfo_exists():
                         return
@@ -994,14 +1591,15 @@ class RoboInterface:
                         try:
                             ai_validator.salvar_chave_api(chave_digitada)
                             self._atualizar_badge_api()
-                            self._log(f"Chave API atualizada com sucesso ({msg}).")
-                            lbl_feedback.configure(text=msg, foreground="#198754")
+                            self._log(f"[IA] Chave API atualizada com sucesso ({msg}).")
+                            lbl_feedback.configure(text=msg, text_color="#4ADE80")
                             messagebox.showinfo("Chave Validada", msg, parent=win)
                             win.destroy()
                         except Exception as e:
-                            lbl_feedback.configure(text=str(e), foreground="#dc3545")
+                            lbl_feedback.configure(text=str(e), text_color="#F87171")
                     else:
-                        lbl_feedback.configure(text=msg, foreground="#dc3545")
+                        lbl_feedback.configure(text=msg, text_color="#F87171")
+
                 self._ui_safe(_fim)
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -1012,27 +1610,35 @@ class RoboInterface:
         nivel_atual = self.var_rigor.get()
         criterios = ai_validator.carregar_criterios(nivel_atual)
 
-        win = tk.Toplevel(self.root)
+        win = ctk.CTkToplevel(self.root)
         win.title(f"Critérios de Avaliação da IA ({nivel_atual})")
-        win.geometry("700x520")
-        win.minsize(600, 440)
+        win.geometry("740x560")
+        win.minsize(620, 460)
+        win.configure(fg_color=COR_BG)
         win.transient(self.root)
         win.grab_set()
+        _aplicar_barra_escura_windows(win)
 
-        topo = ttk.Frame(win)
-        topo.pack(fill="x", padx=14, pady=(12, 4))
-        ttk.Label(topo, text="Carregar modelo pronto:", font=("Segoe UI", 9, "bold")).pack(side="left")
+        topo = ctk.CTkFrame(win, fg_color="transparent")
+        topo.pack(fill="x", padx=14, pady=(12, 6))
+        ctk.CTkLabel(topo, text="Carregar modelo pronto:", text_color=COR_TXT, font=("Segoe UI", 11, "bold")).pack(side="left", padx=(0, 8))
 
-        frame_g = ttk.LabelFrame(win, text="Regras para fotos de GIRO (Relatório / Estoque / Tela)")
-        frame_g.pack(fill="both", expand=True, padx=14, pady=6)
-        txt_giro = scrolledtext.ScrolledText(frame_g, height=6, wrap="word", font=("Segoe UI", 9))
-        txt_giro.pack(fill="both", expand=True, padx=8, pady=8)
+        c_g = ctk.CTkFrame(win, fg_color=COR_CARD, border_width=1, border_color=COR_CARD_BORDER, corner_radius=12)
+        c_g.pack(fill="both", expand=True, padx=14, pady=5)
+        ctk.CTkLabel(c_g, text="Regras para fotos de GIRO (Relatório / Estoque / Tela)", text_color=COR_TXT, font=("Segoe UI", 11, "bold")).pack(
+            anchor="w", padx=12, pady=(8, 4)
+        )
+        txt_giro = ctk.CTkTextbox(c_g, fg_color=COR_INPUT, border_width=1, border_color=COR_BTN_BORDER, text_color=COR_TXT, font=("Segoe UI", 11))
+        txt_giro.pack(fill="both", expand=True, padx=12, pady=(0, 10))
         txt_giro.insert("1.0", criterios["giro"])
 
-        frame_e = ttk.LabelFrame(win, text="Regras para fotos de EXECUÇÃO (Antes / Após / Outros)")
-        frame_e.pack(fill="both", expand=True, padx=14, pady=6)
-        txt_exec = scrolledtext.ScrolledText(frame_e, height=6, wrap="word", font=("Segoe UI", 9))
-        txt_exec.pack(fill="both", expand=True, padx=8, pady=8)
+        c_e = ctk.CTkFrame(win, fg_color=COR_CARD, border_width=1, border_color=COR_CARD_BORDER, corner_radius=12)
+        c_e.pack(fill="both", expand=True, padx=14, pady=5)
+        ctk.CTkLabel(c_e, text="Regras para fotos de EXECUÇÃO (Antes / Após / Outros)", text_color=COR_TXT, font=("Segoe UI", 11, "bold")).pack(
+            anchor="w", padx=12, pady=(8, 4)
+        )
+        txt_exec = ctk.CTkTextbox(c_e, fg_color=COR_INPUT, border_width=1, border_color=COR_BTN_BORDER, text_color=COR_TXT, font=("Segoe UI", 11))
+        txt_exec.pack(fill="both", expand=True, padx=12, pady=(0, 10))
         txt_exec.insert("1.0", criterios["execucao"])
 
         def _carregar_preset(nome: str):
@@ -1043,60 +1649,77 @@ class RoboInterface:
             txt_exec.insert("1.0", p["execucao"])
 
         for nome_p in ("Flexível", "Padrão da Equipe", "Rigoroso"):
-            ttk.Button(topo, text=nome_p, command=lambda n=nome_p: _carregar_preset(n)).pack(side="left", padx=4)
+            self._criar_btn_secundario(topo, nome_p, lambda n=nome_p: _carregar_preset(n)).pack(side="left", padx=4)
 
-        barra = ttk.Frame(win)
-        barra.pack(fill="x", padx=14, pady=10)
+        barra = ctk.CTkFrame(win, fg_color="transparent")
+        barra.pack(fill="x", padx=14, pady=12)
 
         def _salvar():
             g = txt_giro.get("1.0", "end").strip()
             e = txt_exec.get("1.0", "end").strip()
             ai_validator.salvar_criterios(g, e, nivel="Personalizado")
             self.var_rigor.set("Personalizado")
-            self._log("Critérios personalizados da IA salvos!")
+            self._log("[IA] Critérios personalizados salvos!")
             win.destroy()
 
-        ttk.Button(barra, text="Cancelar", command=win.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(barra, text="Salvar Critérios Personalizados", command=_salvar).pack(side="right")
+        self._criar_btn_secundario(barra, "Cancelar", win.destroy, width=90).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(
+            barra,
+            text="Salvar Critérios Personalizados",
+            command=_salvar,
+            height=32,
+            fg_color="#1A9C6E",
+            hover_color="#14805A",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="right")
 
     def abrir_editor_nomes(self):
-        win = tk.Toplevel(self.root)
+        win = ctk.CTkToplevel(self.root)
         win.title("Nomenclatura de Lojas (Substituição De → Para)")
-        win.geometry("680x480")
-        win.minsize(620, 420)
+        win.geometry("720x520")
+        win.minsize(640, 440)
+        win.configure(fg_color=COR_BG)
         win.transient(self.root)
         win.grab_set()
+        _aplicar_barra_escura_windows(win)
 
-        ttk.Label(
+        ctk.CTkLabel(
             win,
-            text="Use esta tabela para trocar códigos/números de loja apenas na legenda do WhatsApp (ex: 615 → R05).\n"
-                 "Em 'Grupo', deixe * para valer em qualquer conversa ou digite parte do nome do grupo do cliente.",
+            text="Troque códigos/números de loja apenas na legenda do WhatsApp (ex: 615 → R05).\n"
+                 "Em 'Grupo', deixe * para valer em qualquer conversa ou digite parte do nome do grupo.",
             justify="left",
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", padx=14, pady=(10, 6))
+            text_color="#C7D6EA",
+            font=("Segoe UI", 11),
+        ).pack(anchor="w", padx=16, pady=(12, 8))
 
-        frame_add = ttk.Frame(win)
+        frame_add = ctk.CTkFrame(win, fg_color=COR_CARD, border_width=1, border_color=COR_CARD_BORDER, corner_radius=10)
         frame_add.pack(fill="x", padx=14, pady=4)
+        inner_add = ctk.CTkFrame(frame_add, fg_color="transparent")
+        inner_add.pack(fill="x", padx=10, pady=10)
 
-        ttk.Label(frame_add, text="Grupo (*=todos):").pack(side="left")
+        ctk.CTkLabel(inner_add, text="Grupo (*=todos):", text_color=COR_TXT_MUTED).pack(side="left")
         var_g = tk.StringVar(value=self.grupo_ativo_nome or "*")
-        ttk.Entry(frame_add, textvariable=var_g, width=18).pack(side="left", padx=(4, 10))
+        ctk.CTkEntry(inner_add, textvariable=var_g, width=140, fg_color=COR_INPUT, border_color=COR_BTN_BORDER).pack(side="left", padx=(6, 10))
 
-        ttk.Label(frame_add, text="De:").pack(side="left")
+        ctk.CTkLabel(inner_add, text="De:", text_color=COR_TXT_MUTED).pack(side="left")
         var_de = tk.StringVar()
-        ttk.Entry(frame_add, textvariable=var_de, width=14).pack(side="left", padx=(4, 10))
+        ctk.CTkEntry(inner_add, textvariable=var_de, width=105, fg_color=COR_INPUT, border_color=COR_BTN_BORDER).pack(side="left", padx=(6, 10))
 
-        ttk.Label(frame_add, text="Para:").pack(side="left")
+        ctk.CTkLabel(inner_add, text="Para:", text_color=COR_TXT_MUTED).pack(side="left")
         var_para = tk.StringVar()
-        ttk.Entry(frame_add, textvariable=var_para, width=14).pack(side="left", padx=(4, 10))
+        ctk.CTkEntry(inner_add, textvariable=var_para, width=105, fg_color=COR_INPUT, border_color=COR_BTN_BORDER).pack(side="left", padx=(6, 10))
 
-        tree = ttk.Treeview(win, columns=("grupo", "de", "para"), show="headings", height=9)
+        frame_t = ctk.CTkFrame(win, fg_color="#121A24", border_width=1, border_color=COR_CARD_BORDER, corner_radius=10)
+        frame_t.pack(fill="both", expand=True, padx=14, pady=8)
+
+        tree = ttk.Treeview(frame_t, columns=("grupo", "de", "para"), show="headings", style="Dark.Treeview")
         tree.heading("grupo", text="Grupo / Cliente")
         tree.heading("de", text="Substituir (De)")
         tree.heading("para", text="Por (Para)")
-        tree.column("grupo", width=220)
-        tree.column("de", width=180)
-        tree.column("para", width=180)
+        tree.column("grupo", width=240)
+        tree.column("de", width=190)
+        tree.column("para", width=190)
+        tree.pack(fill="both", expand=True, padx=2, pady=2)
 
         def _render_tree():
             for item in tree.get_children():
@@ -1129,16 +1752,16 @@ class RoboInterface:
             _render_tree()
             _atualizar_preview()
 
-        ttk.Button(frame_add, text="Adicionar", command=_adicionar).pack(side="left")
+        ctk.CTkButton(inner_add, text="+ Adicionar", command=_adicionar, width=96, height=28, fg_color="#237EE3", hover_color="#1B6BC4").pack(side="right")
 
-        tree.pack(fill="both", expand=True, padx=14, pady=6)
         _render_tree()
 
-        frame_prev = ttk.LabelFrame(win, text="Testar Regra ao Vivo")
-        frame_prev.pack(fill="x", padx=14, pady=6)
+        c_prev = self._criar_card(win, "Testar Regra ao Vivo", pady=4)
+        row_prev = ctk.CTkFrame(c_prev, fg_color="transparent")
+        row_prev.pack(fill="x", padx=12, pady=(0, 10))
 
         var_teste = tk.StringVar(value="615 FORT ATACADISTA - SBC")
-        lbl_resultado = ttk.Label(frame_prev, text="", font=("Segoe UI", 9, "bold"), foreground="#198754")
+        lbl_resultado = ctk.CTkLabel(row_prev, text="", text_color="#4ADE80", font=("Segoe UI", 11, "bold"))
 
         def _atualizar_preview(*_args):
             grupo_ref = self.grupo_ativo_nome or var_g.get().strip()
@@ -1147,14 +1770,14 @@ class RoboInterface:
 
         var_teste.trace_add("write", _atualizar_preview)
         var_g.trace_add("write", _atualizar_preview)
-        ttk.Entry(frame_prev, textvariable=var_teste, width=42).pack(side="left", padx=8, pady=8)
-        lbl_resultado.pack(side="left", padx=8, pady=8)
+        ctk.CTkEntry(row_prev, textvariable=var_teste, width=280, fg_color=COR_INPUT, border_color=COR_BTN_BORDER).pack(side="left", padx=(0, 12))
+        lbl_resultado.pack(side="left")
         _atualizar_preview()
 
-        barra = ttk.Frame(win)
-        barra.pack(fill="x", padx=14, pady=8)
-        ttk.Button(barra, text="Remover Regra Selecionada", command=_remover).pack(side="left")
-        ttk.Button(barra, text="Fechar", command=win.destroy).pack(side="right")
+        barra = ctk.CTkFrame(win, fg_color="transparent")
+        barra.pack(fill="x", padx=14, pady=10)
+        self._criar_btn_secundario(barra, "🗑 Remover Regra Selecionada", _remover).pack(side="left")
+        self._criar_btn_secundario(barra, "Fechar", win.destroy, width=90).pack(side="right")
 
     def _verificar_atualizacao_silenciosa(self):
         try:
@@ -1167,43 +1790,53 @@ class RoboInterface:
     def _abrir_popup_atualizacao(self, info: dict):
         if self.closing:
             return
-        win = tk.Toplevel(self.root)
+        win = ctk.CTkToplevel(self.root)
         win.title(f"Atualização Disponível - TradeFlow v{info['versao_nova']}")
-        win.geometry("540x320")
+        win.geometry("560x350")
         win.resizable(False, False)
+        win.configure(fg_color=COR_BG)
         win.transient(self.root)
         win.grab_set()
+        _aplicar_barra_escura_windows(win)
 
-        ttk.Label(
+        ctk.CTkLabel(
             win,
-            text=f"Nova versão disponível: v{info['versao_nova']}  (sua versão atual: v{info['versao_atual']})",
-            font=("Segoe UI", 10, "bold"),
-            foreground="#0a58ca",
-        ).pack(anchor="w", padx=16, pady=(14, 6))
+            text=f"Nova versão disponível: v{info['versao_nova']}  (atual: v{info['versao_atual']})",
+            font=("Segoe UI", 13, "bold"),
+            text_color="#60A5FA",
+        ).pack(anchor="w", padx=16, pady=(14, 4))
 
-        ttk.Label(
+        ctk.CTkLabel(
             win,
             text="Seus dados (Chave API, login do WhatsApp, histórico e regras) serão mantidos intactos.",
-            font=("Segoe UI", 8),
-            foreground="#198754",
+            font=("Segoe UI", 10),
+            text_color="#4ADE80",
         ).pack(anchor="w", padx=16, pady=(0, 8))
 
-        box = ttk.LabelFrame(win, text="O que há de novo")
+        box = ctk.CTkFrame(win, fg_color=COR_CARD, border_width=1, border_color=COR_CARD_BORDER, corner_radius=10)
         box.pack(fill="both", expand=True, padx=16, pady=4)
-        txt_notas = scrolledtext.ScrolledText(box, height=6, wrap="word", font=("Segoe UI", 9))
-        txt_notas.pack(fill="both", expand=True, padx=8, pady=8)
+        ctk.CTkLabel(box, text="O que há de novo", text_color=COR_TXT, font=("Segoe UI", 11, "bold")).pack(anchor="w", padx=12, pady=(8, 4))
+        txt_notas = ctk.CTkTextbox(box, fg_color=COR_INPUT, text_color=COR_TXT, font=("Segoe UI", 11))
+        txt_notas.pack(fill="both", expand=True, padx=12, pady=(0, 10))
         txt_notas.insert("1.0", info.get("notas", ""))
         txt_notas.configure(state="disabled")
 
-        lbl_prog = ttk.Label(win, text="", font=("Segoe UI", 9, "bold"), foreground="#0a58ca")
+        lbl_prog = ctk.CTkLabel(win, text="", font=("Segoe UI", 11, "bold"), text_color="#60A5FA")
         lbl_prog.pack(anchor="w", padx=16, pady=(4, 0))
 
-        barra = ttk.Frame(win)
+        barra = ctk.CTkFrame(win, fg_color="transparent")
         barra.pack(fill="x", padx=16, pady=12)
 
-        btn_atualizar = ttk.Button(barra, text="Atualizar e Reiniciar Agora")
-        btn_depois = ttk.Button(barra, text="Depois", command=win.destroy)
+        btn_depois = self._criar_btn_secundario(barra, "Depois", win.destroy, width=90)
         btn_depois.pack(side="left")
+        btn_atualizar = ctk.CTkButton(
+            barra,
+            text="Atualizar e Reiniciar Agora",
+            height=34,
+            fg_color="#1A9C6E",
+            hover_color="#14805A",
+            font=("Segoe UI", 11, "bold"),
+        )
         btn_atualizar.pack(side="right")
 
         def _executar_update():
@@ -1217,6 +1850,7 @@ class RoboInterface:
             def _worker():
                 try:
                     updater.baixar_e_aplicar_atualizacao(info["download_url"], info["versao_nova"])
+
                     def _concluir():
                         messagebox.showinfo(
                             "Atualização Concluída",
@@ -1225,13 +1859,14 @@ class RoboInterface:
                         )
                         updater.reiniciar_aplicacao()
                         self._ao_fechar()
+
                     self._ui_safe(_concluir)
                 except Exception as e:
                     def _erro(err=str(e)):
                         if win.winfo_exists():
                             btn_atualizar.configure(state="normal")
                             btn_depois.configure(state="normal")
-                            lbl_prog.configure(text=f"Erro ao atualizar: {err}", foreground="#dc3545")
+                            lbl_prog.configure(text=f"Erro ao atualizar: {err}", text_color="#F87171")
                     self._ui_safe(_erro)
 
             threading.Thread(target=_worker, daemon=True).start()
@@ -1239,41 +1874,43 @@ class RoboInterface:
         btn_atualizar.configure(command=_executar_update)
 
     def abrir_config_atualizacao(self):
-        win = tk.Toplevel(self.root)
+        win = ctk.CTkToplevel(self.root)
         win.title("Atualizações Automáticas (GitHub)")
-        win.geometry("560x230")
+        win.geometry("560x240")
         win.resizable(False, False)
+        win.configure(fg_color=COR_BG)
         win.transient(self.root)
         win.grab_set()
+        _aplicar_barra_escura_windows(win)
 
-        ttk.Label(
-            win,
-            text=f"Versão instalada: v{updater.ler_versao_local()}\n\n"
-                 "Repositório GitHub (formato usuario/tradeflow):",
-            justify="left",
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", padx=14, pady=(12, 4))
-
+        c = self._criar_card(win, f"Versão instalada: v{updater.ler_versao_local()}", pady=(14, 6))
+        ctk.CTkLabel(c, text="Repositório GitHub (formato usuario/tradeflow):", text_color=COR_TXT_MUTED, font=("Segoe UI", 11)).pack(
+            anchor="w", padx=14, pady=(0, 4)
+        )
         var_repo = tk.StringVar(value=updater.ler_repo_github())
-        ttk.Entry(win, textvariable=var_repo, width=65).pack(padx=14, pady=4, fill="x")
+        ctk.CTkEntry(c, textvariable=var_repo, fg_color=COR_INPUT, border_color=COR_BTN_BORDER, text_color=COR_TXT).pack(
+            fill="x", padx=14, pady=(0, 12)
+        )
 
-        lbl_msg = ttk.Label(win, text="", font=("Segoe UI", 9, "bold"))
-        lbl_msg.pack(anchor="w", padx=14, pady=6)
+        lbl_msg = ctk.CTkLabel(win, text="", font=("Segoe UI", 11, "bold"))
+        lbl_msg.pack(anchor="w", padx=18, pady=4)
 
-        barra = ttk.Frame(win)
+        barra = ctk.CTkFrame(win, fg_color="transparent")
         barra.pack(fill="x", padx=14, pady=10)
 
         def _salvar():
             repo = updater.salvar_repo_github(var_repo.get())
-            self._log(f"Repositório de atualização salvo: {repo or '(vazio)'}")
-            lbl_msg.configure(text="Configuração salva!", foreground="#198754")
+            self._log(f"[SISTEMA] Repositório de atualização salvo: {repo or '(vazio)'}")
+            lbl_msg.configure(text="Configuração salva!", text_color="#4ADE80")
 
         def _verificar():
             updater.salvar_repo_github(var_repo.get())
-            lbl_msg.configure(text="Verificando no GitHub...", foreground="#0a58ca")
+            lbl_msg.configure(text="Verificando no GitHub...", text_color="#60A5FA")
+
             def _worker():
                 try:
                     info = updater.verificar_atualizacao(timeout=10.0)
+
                     def _res():
                         if not win.winfo_exists():
                             return
@@ -1283,46 +1920,50 @@ class RoboInterface:
                         else:
                             lbl_msg.configure(
                                 text=f"Você já está na versão mais recente (v{updater.ler_versao_local()}).",
-                                foreground="#198754",
+                                text_color="#4ADE80",
                             )
+
                     self._ui_safe(_res)
                 except Exception as e:
-                    self._ui_safe(lambda err=str(e): win.winfo_exists() and lbl_msg.configure(text=f"Erro: {err}", foreground="#dc3545"))
+                    self._ui_safe(lambda err=str(e): win.winfo_exists() and lbl_msg.configure(text=f"Erro: {err}", text_color="#F87171"))
+
             threading.Thread(target=_worker, daemon=True).start()
 
-        ttk.Button(barra, text="Verificar Agora", command=_verificar).pack(side="left")
-        ttk.Button(barra, text="Fechar", command=win.destroy).pack(side="right", padx=(6, 0))
-        ttk.Button(barra, text="Salvar", command=_salvar).pack(side="right")
+        ctk.CTkButton(barra, text="Verificar Agora", command=_verificar, height=32, fg_color="#237EE3", hover_color="#1B6BC4").pack(side="left")
+        self._criar_btn_secundario(barra, "Fechar", win.destroy, width=90).pack(side="right", padx=(8, 0))
+        self._criar_btn_secundario(barra, "Salvar", _salvar, width=90).pack(side="right")
 
     def _abrir_janela_revisao(self, qtd_lojas: int, qtd_aprov: int, qtd_reprov: int):
         if self.janela_revisao and self.janela_revisao.winfo_exists():
             self.janela_revisao.destroy()
 
-        win = tk.Toplevel(self.root)
+        win = ctk.CTkToplevel(self.root)
         win.title("Revisão Manual Antes do Envio")
-        win.geometry("580x270")
+        win.geometry("600x290")
         win.resizable(False, False)
+        win.configure(fg_color=COR_BG)
         win.transient(self.root)
+        _aplicar_barra_escura_windows(win)
         self.janela_revisao = win
 
+        c = self._criar_card(win, "Separação concluída — revise antes de disparar", pady=(14, 10))
         resumo = (
             f"A IA terminou a separação de {qtd_lojas} loja(s): "
             f"{qtd_aprov} aprovada(s) e {qtd_reprov} reprovada(s).\n\n"
-            "Como revisar:\n"
             "1. Abra as pastas abaixo (cada loja tem o mesmo nome nas duas pastas).\n"
-            "2. Se quiser resgatar alguma foto reprovada, arraste ela para a pasta da loja em APROVADAS.\n"
-            "3. Se quiser segurar alguma foto aprovada, apague ou mova para REPROVADAS.\n"
+            "2. Para resgatar uma foto reprovada, arraste ela para a pasta da loja em APROVADAS.\n"
+            "3. Para segurar uma foto aprovada, apague ou mova para REPROVADAS.\n"
             "4. Quando terminar, clique em 'Confirmar e Enviar no WhatsApp'."
         )
-        ttk.Label(win, text=resumo, justify="left", font=("Segoe UI", 9)).pack(anchor="w", padx=16, pady=(12, 10))
+        ctk.CTkLabel(c, text=resumo, justify="left", text_color="#C7D6EA", font=("Segoe UI", 11)).pack(anchor="w", padx=14, pady=(0, 10))
 
-        linha_pastas = ttk.Frame(win)
-        linha_pastas.pack(fill="x", padx=16, pady=4)
-        ttk.Button(linha_pastas, text="📂 Abrir Pasta APROVADAS", command=lambda: self.abrir_pasta(config.DOWNLOADS_DIR)).pack(side="left", padx=(0, 8))
-        ttk.Button(linha_pastas, text="📂 Abrir Pasta REPROVADAS", command=lambda: self.abrir_pasta(config.REPROVADAS_DIR)).pack(side="left")
+        linha_pastas = ctk.CTkFrame(c, fg_color="transparent")
+        linha_pastas.pack(fill="x", padx=14, pady=(0, 12))
+        self._criar_btn_secundario(linha_pastas, "📂 Abrir Pasta APROVADAS", lambda: self.abrir_pasta(config.DOWNLOADS_DIR)).pack(side="left", padx=(0, 8))
+        self._criar_btn_secundario(linha_pastas, "📂 Abrir Pasta REPROVADAS", lambda: self.abrir_pasta(config.REPROVADAS_DIR)).pack(side="left")
 
-        linha_acoes = ttk.Frame(win)
-        linha_acoes.pack(fill="x", padx=16, pady=(16, 10))
+        linha_acoes = ctk.CTkFrame(win, fg_color="transparent")
+        linha_acoes.pack(fill="x", padx=14, pady=6)
 
         def _confirmar():
             self.revisao_confirmada = True
@@ -1335,10 +1976,28 @@ class RoboInterface:
             win.destroy()
 
         win.protocol("WM_DELETE_WINDOW", _cancelar)
-        ttk.Button(linha_acoes, text="❌ Cancelar Envio", command=_cancelar).pack(side="left")
-        ttk.Button(linha_acoes, text="✅ Confirmar e Enviar no WhatsApp", command=_confirmar).pack(side="right")
+        ctk.CTkButton(
+            linha_acoes,
+            text="✕ Cancelar Envio",
+            command=_cancelar,
+            height=34,
+            fg_color="#4E252D",
+            hover_color="#632E38",
+            border_width=1,
+            border_color="#7A3643",
+            text_color="#F87171",
+        ).pack(side="left")
+        ctk.CTkButton(
+            linha_acoes,
+            text="✔  Confirmar e Enviar no WhatsApp",
+            command=_confirmar,
+            height=34,
+            fg_color="#1A9C6E",
+            hover_color="#14805A",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="right")
 
-    # ---------------- Ações gerais ----------------
+    # ---------------- Ações gerais & Log colorido/filtrável ----------------
     def abrir_pasta(self, caminho: str):
         os.makedirs(caminho, exist_ok=True)
         try:
@@ -1371,7 +2030,7 @@ class RoboInterface:
                 )
                 writer.writeheader()
                 writer.writerows(self.registros_relatorio)
-            self._log(f"Relatório exportado: {caminho}")
+            self._log(f"[SISTEMA] Relatório exportado: {caminho}")
             messagebox.showinfo("Relatório Exportado", f"Arquivo salvo com sucesso em:\n{caminho}")
         except Exception as e:
             messagebox.showerror("Erro ao exportar", str(e))
@@ -1383,29 +2042,79 @@ class RoboInterface:
             except Exception:
                 pass
 
+    @staticmethod
+    def _classificar_log(msg: str) -> tuple[str, str]:
+        up = msg.upper()
+        if "[ERRO" in up or "[TRAVA" in up or "[ATENÇÃO" in up:
+            return "Erros / Alertas", "err"
+        if "[REPROVADA" in up or "[PULADA" in up:
+            return "IA / Fotos", "warn"
+        if "[OK -" in up or "[IA]" in up or "ANALISANDO:" in up:
+            return "IA / Fotos", "ok" if "[OK -" in up else "ia"
+        if "WHATSAPP" in up or "[DE -> PARA]" in up or "ENVIADA" in up:
+            return "WhatsApp", "ok" if "ENVIADA" in up else "sistema"
+        return "Sistema / Status", "sistema"
+
+    def _inserir_linha_log_widget(self, ts: str, msg: str, tag: str):
+        self.txt_log.configure(state="normal")
+        self.txt_log.insert("end", f"[{ts}] ", "time")
+        self.txt_log.insert("end", f"{msg}\n", tag)
+        self.txt_log.see("end")
+        self.txt_log.configure(state="disabled")
+
+    def _reconstruir_log_filtrado(self):
+        filtro = self.var_filtro_log.get()
+        self.txt_log.configure(state="normal")
+        self.txt_log.delete("1.0", "end")
+        for ts, cat, tag, msg in self.log_entries:
+            if filtro == "Todos" or filtro == cat:
+                self.txt_log.insert("end", f"[{ts}] ", "time")
+                self.txt_log.insert("end", f"{msg}\n", tag)
+        self.txt_log.see("end")
+        self.txt_log.configure(state="disabled")
+
     def _log(self, msg: str):
+        ts = time.strftime("%H:%M:%S")
+        cat, tag = self._classificar_log(msg)
+
         def _append():
             if self.closing:
                 return
-            self.txt_log.configure(state="normal")
-            ts = time.strftime("%H:%M:%S")
-            self.txt_log.insert("end", f"[{ts}] {msg}\n")
-            self.txt_log.see("end")
-            self.txt_log.configure(state="disabled")
+            self.log_entries.append((ts, cat, tag, msg))
+            if len(self.log_entries) > 1500:
+                self.log_entries = self.log_entries[-1000:]
+            filtro = self.var_filtro_log.get()
+            if filtro == "Todos" or filtro == cat:
+                self._inserir_linha_log_widget(ts, msg, tag)
+
         self._ui_safe(_append)
 
     def _set_status(self, texto: str, cor: str = "#0a58ca"):
-        self._ui_safe(lambda: self.lbl_status.configure(text=f"Status: {texto}", foreground=cor))
+        mapa_cores = {
+            "#0a58ca": ("#18304B", "#28517D", "#60A5FA"),
+            "#198754": ("#15362B", "#22654F", "#4ADE80"),
+            "#fd7e14": ("#3D2F18", "#6B5226", "#FBBF24"),
+            "#dc3545": ("#451E26", "#7A3643", "#F87171"),
+        }
+        bg, bd, fg = mapa_cores.get(cor, ("#18304B", "#28517D", "#60A5FA"))
+
+        def _upd():
+            self.badge_status_frame.configure(fg_color=bg, border_color=bd)
+            self.lbl_status.configure(text=f"●  Status: {texto}", text_color=fg)
+
+        self._ui_safe(_upd)
 
     def _atualizar_stats(self, **kwargs):
         for k, v in kwargs.items():
             if k in self.stats:
                 self.stats[k] = v
+
         def _render():
             if self.closing:
                 return
             for k, lbl in self.lbl_cards.items():
                 lbl.configure(text=str(self.stats[k]))
+
         self._ui_safe(_render)
 
     def _salvar_config_basica(self, grupo: str, pausa: int):
@@ -1422,13 +2131,13 @@ class RoboInterface:
             return
         if os.path.exists(HISTORICO_FILE):
             os.remove(HISTORICO_FILE)
-        self._log("Histórico (enviados.json) limpo.")
+        self._log("[SISTEMA] Histórico (enviados.json) limpo.")
         messagebox.showinfo("Histórico", "Histórico de envios limpo com sucesso!")
 
     def abrir_navegadores(self):
         self.btn_abrir.configure(state="disabled")
         self._set_status("Abrindo navegadores...", "#0a58ca")
-        self._log("Abrindo/verificando OneTrade e WhatsApp Web...")
+        self._log("[SISTEMA] Abrindo/verificando OneTrade e WhatsApp Web...")
 
         def _task():
             try:
@@ -1441,10 +2150,10 @@ class RoboInterface:
                 except Exception:
                     pass
                 self._ui_safe(lambda: self.btn_iniciar.configure(state="normal"))
-                self._set_status("Filtre o OneTrade, abra o grupo no WhatsApp e clique em Iniciar", "#198754")
+                self._set_status("Pronto — filtre o OneTrade e abra o grupo", "#198754")
                 self._log(
-                    "Navegador pronto! 1) Filtre a Página 1 no OneTrade; "
-                    "2) Deixe o grupo desejado aberto no WhatsApp Web; 3) Clique em '2. Iniciar / Retomar'."
+                    "[STATUS] Navegador pronto! 1) Filtre a Página 1 no OneTrade; "
+                    "2) Deixe o grupo aberto no WhatsApp Web; 3) Clique em '2. Iniciar / Retomar'."
                 )
             except Exception as e:
                 self._set_status("Erro ao abrir navegador", "#dc3545")
@@ -1465,9 +2174,9 @@ class RoboInterface:
         self.btn_ler_grupo.configure(state="disabled")
         self.btn_limpar_hist.configure(state="disabled")
         self.btn_apagar_enviadas.configure(state="disabled")
-        self.btn_pausar.configure(state="normal", text="Pausar")
+        self.btn_pausar.configure(state="normal", text="⏸  Pausar")
         self.btn_parar.configure(state="normal")
-        self._set_status("Simulando..." if opcoes["simulacao"] else f"Executando -> {opcoes['grupo'][:28]}", "#198754")
+        self._set_status("Simulando..." if opcoes["simulacao"] else f"Executando → {opcoes['grupo'][:24]}", "#198754")
 
         threading.Thread(target=self._fluxo_envio, args=(opcoes,), daemon=True).start()
 
@@ -1541,7 +2250,7 @@ class RoboInterface:
 
         self.btn_iniciar.configure(state="disabled")
         self.btn_abrir.configure(state="disabled")
-        self._set_status("Verificando conversa aberta no WhatsApp...", "#0a58ca")
+        self._set_status("Verificando conversa no WhatsApp...", "#0a58ca")
 
         def _validar_conversa_worker():
             try:
@@ -1565,16 +2274,18 @@ class RoboInterface:
                 reabriu = self.browser.garantir_aba_whats()
                 if reabriu:
                     self.browser.run(lambda: self.browser.page_whats.bring_to_front())
+
                     def _aviso_reabriu():
                         self._atualizar_label_grupo("")
                         self.btn_iniciar.configure(state="normal")
                         self.btn_abrir.configure(state="normal")
-                        self._set_status("Selecione o grupo na aba do WhatsApp", "#fd7e14")
+                        self._set_status("Selecione o grupo no WhatsApp", "#fd7e14")
                         messagebox.showinfo(
                             "Aba do WhatsApp Reaberta",
                             "A aba do WhatsApp Web estava fechada e foi reaberta agora.\n\n"
                             "Aguarde ela carregar, clique no grupo desejado e tente novamente.",
                         )
+
                     self._ui_safe(_aviso_reabriu)
                     return
 
@@ -1594,7 +2305,7 @@ class RoboInterface:
                         self._atualizar_label_grupo("")
                         self.btn_iniciar.configure(state="normal")
                         self.btn_abrir.configure(state="normal")
-                        self._set_status("Aguardando carregamento do WhatsApp Web", "#fd7e14")
+                        self._set_status("Aguardando WhatsApp Web", "#fd7e14")
                         messagebox.showwarning(
                             "WhatsApp Web Carregando",
                             "O WhatsApp Web ainda não terminou de carregar (ou aguarda leitura do QR Code).\n\n"
@@ -1606,7 +2317,7 @@ class RoboInterface:
                         self._atualizar_label_grupo("")
                         self.btn_iniciar.configure(state="normal")
                         self.btn_abrir.configure(state="normal")
-                        self._set_status("Abra o grupo desejado no WhatsApp Web", "#fd7e14")
+                        self._set_status("Abra o grupo no WhatsApp Web", "#fd7e14")
                         messagebox.showwarning(
                             "Selecione o Grupo no WhatsApp",
                             "Nenhuma conversa está aberta na aba do WhatsApp Web.\n\n"
@@ -1651,7 +2362,7 @@ class RoboInterface:
                     if not confirmado:
                         self.btn_iniciar.configure(state="normal")
                         self.btn_abrir.configure(state="normal")
-                        self._set_status("Envio cancelado na confirmação", "#fd7e14")
+                        self._set_status("Cancelado na confirmação", "#fd7e14")
                         return
 
                     self._salvar_config_basica(nome_grupo, pausa_seg)
@@ -1675,13 +2386,13 @@ class RoboInterface:
             return
         self.paused = not self.paused
         if self.paused:
-            self.btn_pausar.configure(text="Continuar")
+            self.btn_pausar.configure(text="▶  Continuar")
             self._set_status("Pausado por você", "#fd7e14")
-            self._log("Execução PAUSADA. Clique em 'Continuar' para prosseguir.")
+            self._log("[STATUS] Execução PAUSADA. Clique em 'Continuar' para prosseguir.")
         else:
-            self.btn_pausar.configure(text="Pausar")
+            self.btn_pausar.configure(text="⏸  Pausar")
             self._set_status("Executando...", "#198754")
-            self._log("Execução RETOMADA.")
+            self._log("[STATUS] Execução RETOMADA.")
 
     def solicitar_parada(self):
         if self.running:
@@ -1690,7 +2401,7 @@ class RoboInterface:
             self.revisao_confirmada = False
             self.evento_revisao.set()
             self._set_status("Parando...", "#dc3545")
-            self._log("Parada solicitada. Encerrando etapa atual...")
+            self._log("[STATUS] Parada solicitada. Encerrando etapa atual...")
 
     def _aguardar_se_pausado(self) -> bool:
         while self.paused and not self.stop_requested and not self.closing:
@@ -1947,12 +2658,12 @@ class RoboInterface:
                 if not simulacao and lojas:
                     self._focar_aba_whats()
                 self._log(
-                    f"Retomando fila em 2º plano: {len(lojas)} loja(s) pendente(s) -> '{grupo}'. "
+                    f"[WHATSAPP] Retomando fila em 2º plano: {len(lojas)} loja(s) pendente(s) -> '{grupo}'. "
                     "Você pode usar outros programas normalmente (apenas não minimize o navegador do robô)."
                 )
             else:
                 self._log(
-                    f"Iniciando coleta (Destino='{grupo}' | Tipos={','.join(sorted(tipos_ativos))} | "
+                    f"[SISTEMA] Iniciando coleta (Destino='{grupo}' | Tipos={','.join(sorted(tipos_ativos))} | "
                     f"IA={'ON/' + nivel_rigor if usar_ia else 'OFF'} | Modo={modo_str})..."
                 )
                 cards = self._coletar_todas_paginas(max_pag)
@@ -1961,9 +2672,9 @@ class RoboInterface:
 
                 if not simulacao:
                     self._focar_aba_whats()
-                    self._log("Aba do WhatsApp preparada em 2º plano — você já pode trabalhar em outras janelas (sem minimizar o navegador do robô).")
+                    self._log("[WHATSAPP] Aba preparada em 2º plano — você já pode trabalhar em outras janelas (sem minimizar o navegador do robô).")
 
-                self._log(f"Total único coletado: {len(cards)} fotos.")
+                self._log(f"[SISTEMA] Total único coletado: {len(cards)} fotos.")
 
                 for c in cards:
                     if not c["loja"] or not c["img_url"]:
@@ -1982,7 +2693,7 @@ class RoboInterface:
                     })
 
                 self._atualizar_stats(lojas_total=len(lojas))
-                self._log(f"Lojas válidas após filtro: {len(lojas)}.")
+                self._log(f"[SISTEMA] Lojas válidas após filtro: {len(lojas)}.")
 
                 if not simulacao and lojas:
                     itens_fila = []
@@ -1998,7 +2709,7 @@ class RoboInterface:
                     self._salvar_fila({"grupo": grupo, "atualizado_em": "", "itens": itens_fila})
 
             if not lojas:
-                self._log("Nenhuma loja pendente encontrada para os critérios selecionados.")
+                self._log("[SISTEMA] Nenhuma loja pendente encontrada para os critérios selecionados.")
                 return
 
             total_aprov = 0
@@ -2100,9 +2811,9 @@ class RoboInterface:
                     self._log(f"   -> Enviada no WhatsApp ({len(aprovadas_loja)} foto(s)).")
 
             if revisar_antes and fila_pos_revisao and not (self.stop_requested or self.closing):
-                self._set_status("Aguardando sua revisão nas pastas...", "#fd7e14")
+                self._set_status("Aguardando revisão nas pastas...", "#fd7e14")
                 self._log(
-                    f"Separação concluída ({len(fila_pos_revisao)} loja(s)). "
+                    f"[STATUS] Separação concluída ({len(fila_pos_revisao)} loja(s)). "
                     "Revise as pastas APROVADAS/REPROVADAS e clique em 'Confirmar e Enviar no WhatsApp'."
                 )
                 self.evento_revisao.clear()
@@ -2111,13 +2822,13 @@ class RoboInterface:
                 self.evento_revisao.wait()
 
                 if not self.revisao_confirmada or self.stop_requested or self.closing:
-                    self._set_status("Envio cancelado na revisão", "#fd7e14")
-                    self._log("Envio cancelado após revisão manual. As fotos continuam separadas nas pastas.")
+                    self._set_status("Cancelado na revisão", "#fd7e14")
+                    self._log("[STATUS] Envio cancelado após revisão manual. As fotos continuam separadas nas pastas.")
                     return
 
                 self._focar_aba_whats()
-                self._set_status(f"Enviando lojas revisadas -> {grupo[:28]}...", "#198754")
-                self._log(f"Revisão confirmada! Enviando em 2º plano para '{grupo}'...")
+                self._set_status(f"Enviando revisadas → {grupo[:22]}", "#198754")
+                self._log(f"[WHATSAPP] Revisão confirmada! Enviando em 2º plano para '{grupo}'...")
 
                 for loja, data_curta, pasta_aprov in fila_pos_revisao:
                     if not self._aguardar_se_pausado():
@@ -2127,7 +2838,7 @@ class RoboInterface:
                         self._atualizar_item_fila(loja, data_curta, "SEM_FOTOS")
                         self._log(f"[PULADA PÓS-REVISÃO] {loja} ({data_curta}) ficou sem fotos em Aprovadas.")
                         continue
-                    self._log(f"Enviando pós-revisão: {loja} ({data_curta}) - {len(fotos_finais)} foto(s)")
+                    self._log(f"[WHATSAPP] Enviando pós-revisão: {loja} ({data_curta}) - {len(fotos_finais)} foto(s)")
                     enviou = self._enviar_uma_loja_whats(grupo, loja, data_curta, pasta_aprov, fotos_finais, pausa_seg, historico)
                     if not enviou:
                         break
@@ -2137,10 +2848,10 @@ class RoboInterface:
 
             if self.stop_requested or self.closing:
                 self._set_status("Parado", "#dc3545")
-                self._log("Processo interrompido pelo usuário.")
+                self._log("[STATUS] Processo interrompido pelo usuário.")
             else:
                 self._set_status("Concluído!", "#198754")
-                self._log("=== PROCESSO CONCLUÍDO COM SUCESSO! ===")
+                self._log("[STATUS] === PROCESSO CONCLUÍDO COM SUCESSO! ===")
 
         except Exception as e:
             self._set_status("Erro na execução", "#dc3545")
@@ -2155,7 +2866,7 @@ class RoboInterface:
             self._ui_safe(lambda: self.btn_ler_grupo.configure(state="normal"))
             self._ui_safe(lambda: self.btn_limpar_hist.configure(state="normal"))
             self._ui_safe(lambda: self.btn_apagar_enviadas.configure(state="normal"))
-            self._ui_safe(lambda: self.btn_pausar.configure(state="disabled", text="Pausar"))
+            self._ui_safe(lambda: self.btn_pausar.configure(state="disabled", text="⏸  Pausar"))
             self._ui_safe(lambda: self.btn_parar.configure(state="disabled"))
 
     def _ao_fechar(self):
@@ -2169,7 +2880,7 @@ class RoboInterface:
 
 
 def main():
-    root = tk.Tk()
+    root = ctk.CTk()
     RoboInterface(root)
     root.mainloop()
 
