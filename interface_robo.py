@@ -1,5 +1,6 @@
 import csv
 import ctypes
+import io
 import json
 import os
 import queue
@@ -91,7 +92,7 @@ AI_STUDIO_URL = "https://" + "aistudio.google.com/apikey"
 DIAS_RETENCAO_FOTOS = 7
 EXTENSOES_IMAGEM = (".jpg", ".jpeg", ".png", ".webp")
 
-# Paleta do novo design (Dark Slate / Navy)
+# Paleta do design (Dark Slate / Navy)
 COR_BG = "#131B26"
 COR_CARD = "#1A2433"
 COR_CARD_BORDER = "#2A3A4F"
@@ -111,7 +112,6 @@ def _aplicar_barra_escura_windows(janela):
         hwnd = ctypes.windll.user32.GetParent(janela.winfo_id())
         val_dark = ctypes.c_int(1)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val_dark), ctypes.sizeof(val_dark))
-        # DWMWA_CAPTION_COLOR (Windows 11): BGR para #131B26 -> 0x00261B13
         cor_bgr = ctypes.c_int(0x00261B13)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cor_bgr), ctypes.sizeof(cor_bgr))
     except Exception:
@@ -156,9 +156,9 @@ def _configurar_estilo_treeview_dark():
 
 
 class DarkStepper(ctk.CTkFrame):
-    """Controle numérico escuro (- / valor / +) no estilo do design."""
+    """Controle numérico escuro (▲ / ▼) no estilo do design."""
 
-    def __init__(self, master, variable: tk.IntVar, minimo: int = 0, maximo: int = 500, width: int = 86):
+    def __init__(self, master, variable: tk.IntVar, minimo: int = 0, maximo: int = 500, width: int = 86, on_change=None):
         super().__init__(
             master,
             fg_color=COR_INPUT,
@@ -170,6 +170,7 @@ class DarkStepper(ctk.CTkFrame):
         self.var = variable
         self.minimo = minimo
         self.maximo = maximo
+        self.on_change = on_change
 
         self.entry = ctk.CTkEntry(
             self,
@@ -183,6 +184,8 @@ class DarkStepper(ctk.CTkFrame):
             font=("Segoe UI", 11),
         )
         self.entry.pack(side="left", padx=(4, 0), pady=2)
+        self.entry.bind("<FocusOut>", self._ao_editar_manual)
+        self.entry.bind("<Return>", self._ao_editar_manual)
 
         btns = ctk.CTkFrame(self, fg_color="transparent")
         btns.pack(side="right", padx=(0, 3), pady=1)
@@ -219,13 +222,24 @@ class DarkStepper(ctk.CTkFrame):
         except Exception:
             return self.minimo
 
+    def _notificar(self):
+        if callable(self.on_change):
+            self.on_change(self._ler_valor())
+
+    def _ao_editar_manual(self, _event=None):
+        v = max(self.minimo, min(self.maximo, self._ler_valor()))
+        self.var.set(v)
+        self._notificar()
+
     def _inc(self):
         v = min(self.maximo, self._ler_valor() + 1)
         self.var.set(v)
+        self._notificar()
 
     def _dec(self):
         v = max(self.minimo, self._ler_valor() - 1)
         self.var.set(v)
+        self._notificar()
 
 
 class BrowserWorker:
@@ -238,6 +252,7 @@ class BrowserWorker:
         self.context = None
         self.page_onetrade = None
         self.page_whats = None
+        self._context_closed = True
         self._closed = False
         self._thread.start()
 
@@ -269,9 +284,9 @@ class BrowserWorker:
             return
         perfil = os.path.abspath(config.PROFILE_DIR).replace("'", "''")
         ps_cmd = (
-            f"Get-CimInstance Win32_Process -Filter \"Name='chrome.exe'\" | "
-            f"Where-Object {{ $_.CommandLine -and $_.CommandLine -like '*{perfil}*' }} | "
-            f"ForEach-Object {{ Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }}"
+            "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='chromium.exe'\" | "
+            f"Where-Object {{ $_.CommandLine -and $_.CommandLine.IndexOf('{perfil}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 }} | "
+            "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
         )
         try:
             subprocess.run(
@@ -283,14 +298,52 @@ class BrowserWorker:
         except Exception:
             pass
 
+    def _remover_locks_orfaos_perfil(self):
+        if not os.path.isdir(config.PROFILE_DIR):
+            return
+        for nome_lock in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
+            caminho_lock = os.path.join(config.PROFILE_DIR, nome_lock)
+            if os.path.lexists(caminho_lock):
+                try:
+                    os.remove(caminho_lock)
+                except Exception:
+                    pass
+
+    def _marcar_contexto_fechado(self, *_args):
+        self._context_closed = True
+
     def _contexto_ativo(self) -> bool:
-        if self.context is None:
+        if self.context is None or self._context_closed:
             return False
         try:
-            _ = self.context.pages
+            if self.context.browser is not None and not self.context.browser.is_connected():
+                return False
+            paginas_vivas = [p for p in self.context.pages if not p.is_closed()]
+            if not paginas_vivas:
+                return False
             return True
         except Exception:
             return False
+
+    def _resetar_contexto_morto(self):
+        self._context_closed = True
+        self.page_onetrade = None
+        self.page_whats = None
+        if self.context is not None:
+            try:
+                self.context.close()
+            except Exception:
+                pass
+            self.context = None
+        if self.playwright is not None:
+            try:
+                self.playwright.stop()
+            except Exception:
+                pass
+            self.playwright = None
+        self._limpar_processos_perfil()
+        self._remover_locks_orfaos_perfil()
+        time.sleep(0.35)
 
     def verificar_navegador_ativo(self) -> bool:
         try:
@@ -301,7 +354,8 @@ class BrowserWorker:
     def garantir_aba_whats(self) -> bool:
         def _garantir():
             if not self._contexto_ativo():
-                raise RuntimeError("O navegador foi fechado. Clique em '1. Abrir OneTrade e WhatsApp' novamente.")
+                self._resetar_contexto_morto()
+                raise RuntimeError("O navegador foi fechado no X. Clique em '1. Abrir OneTrade e WhatsApp' novamente.")
             reabriu = False
             if self.page_whats is None or self.page_whats.is_closed():
                 self.page_whats = self.context.new_page()
@@ -312,36 +366,48 @@ class BrowserWorker:
 
     def abrir_ou_focar(self):
         def _abrir():
-            if self.playwright is None:
-                self.playwright = sync_playwright().start()
+            ultimo_erro = None
+            for tentativa in range(2):
+                try:
+                    if not self._contexto_ativo():
+                        self._resetar_contexto_morto()
+                        self.playwright = sync_playwright().start()
+                        self.context = self.playwright.chromium.launch_persistent_context(
+                            user_data_dir=config.PROFILE_DIR,
+                            headless=False,
+                            no_viewport=True,
+                            args=[
+                                "--start-maximized",
+                                "--disable-background-timer-throttling",
+                                "--disable-backgrounding-occluded-windows",
+                                "--disable-renderer-backgrounding",
+                            ],
+                        )
+                        self._context_closed = False
+                        self.context.on("close", self._marcar_contexto_fechado)
 
-            if not self._contexto_ativo():
-                self.context = None
-                self.page_onetrade = None
-                self.page_whats = None
-                self._limpar_processos_perfil()
-                self.context = self.playwright.chromium.launch_persistent_context(
-                    user_data_dir=config.PROFILE_DIR,
-                    headless=False,
-                    no_viewport=True,
-                    args=[
-                        "--start-maximized",
-                        "--disable-background-timer-throttling",
-                        "--disable-backgrounding-occluded-windows",
-                        "--disable-renderer-backgrounding",
-                    ],
-                )
+                    if self.page_onetrade is None or self.page_onetrade.is_closed():
+                        paginas_abertas = [p for p in self.context.pages if not p.is_closed() and p != self.page_whats]
+                        self.page_onetrade = paginas_abertas[0] if paginas_abertas else self.context.new_page()
+                        if not (self.page_onetrade.url or "").startswith(config.ONETRADE_URL):
+                            self.page_onetrade.goto(config.ONETRADE_URL)
 
-            if self.page_onetrade is None or self.page_onetrade.is_closed():
-                paginas_abertas = [p for p in self.context.pages if not p.is_closed() and p != self.page_whats]
-                self.page_onetrade = paginas_abertas[0] if paginas_abertas else self.context.new_page()
-                self.page_onetrade.goto(config.ONETRADE_URL)
+                    if self.page_whats is None or self.page_whats.is_closed():
+                        outras = [p for p in self.context.pages if not p.is_closed() and p != self.page_onetrade]
+                        aba_w = next((p for p in outras if "web.whatsapp.com" in (p.url or "")), None)
+                        if aba_w is not None:
+                            self.page_whats = aba_w
+                        else:
+                            self.page_whats = self.context.new_page()
+                            self.page_whats.goto(whatsapp_sender.WHATS_URL)
 
-            if self.page_whats is None or self.page_whats.is_closed():
-                self.page_whats = self.context.new_page()
-                self.page_whats.goto(whatsapp_sender.WHATS_URL)
-
-            self.page_onetrade.bring_to_front()
+                    self.page_onetrade.bring_to_front()
+                    return
+                except Exception as e:
+                    ultimo_erro = e
+                    self._resetar_contexto_morto()
+                    if tentativa == 1:
+                        raise ultimo_erro
 
         return self.run(_abrir)
 
@@ -370,8 +436,8 @@ class RoboInterface:
         self.root = root
         self.versao_local = updater.ler_versao_local()
         self.root.title(f"TradeFlow v{self.versao_local} - Automação OneTrade -> WhatsApp")
-        self.root.geometry("1040x780")
-        self.root.minsize(960, 710)
+        self.root.geometry("1065x780")
+        self.root.minsize(990, 710)
         self.root.configure(fg_color=COR_BG)
         _aplicar_barra_escura_windows(self.root)
         _configurar_estilo_treeview_dark()
@@ -391,6 +457,12 @@ class RoboInterface:
         self.registros_relatorio = []
         self.log_entries = []
         self.regras_nomes = self._carregar_regras_nomes()
+
+        # Estado em tempo real (pode ser alterado mesmo durante o envio)
+        self.live_usar_ia = True
+        self.live_tipos_ia = {"GIRO"}
+        self.live_nivel_rigor = ai_validator.carregar_criterios_salvos().get("nivel", "Padrão da Equipe")
+        self.live_pausa_seg = int(config.carregar_config_runtime().get("PAUSA_ENTRE_LOJAS_SEGUNDOS", 5))
 
         self.stats = {
             "paginas": 0,
@@ -415,7 +487,7 @@ class RoboInterface:
     def _registrar_logs_iniciais(self):
         self._log(f"[SISTEMA] TradeFlow iniciado com sucesso (v{self.versao_local})")
         if ai_validator.obter_chave_atual():
-            self._log("[IA] Chave da API Gemini configurada (Chave OK)")
+            self._log("[IA] Padrão inicial ativo: Validar apenas GIRO com IA (você pode alterar mesmo durante o envio).")
         else:
             self._log("[IA] Chave da API Gemini não configurada. Clique em 'Configurar Chave API'.")
         self._log("[STATUS] Aguardando clique em '1. Abrir OneTrade e WhatsApp'...")
@@ -469,12 +541,13 @@ class RoboInterface:
     def _salvar_regras_nomes(self):
         config.salvar_json_atomico(REGRAS_NOMES_FILE, self.regras_nomes)
 
-    def _aplicar_regras_nome(self, nome_loja: str, grupo: str) -> str:
+    @staticmethod
+    def _aplicar_regras_lista(nome_loja: str, grupo: str, lista_regras: list[dict]) -> str:
         grupo_low = (grupo or "").strip().lower()
         regras_validas = []
         vistos = set()
 
-        for regra in self.regras_nomes:
+        for regra in lista_regras:
             alvo_grupo = (regra.get("grupo") or "*").strip().lower()
             de = (regra.get("de") or "").strip()
             para = (regra.get("para") or "").strip()
@@ -501,7 +574,12 @@ class RoboInterface:
                 partes.append(re.escape(de))
 
         regex_combinada = re.compile("|".join(partes), re.IGNORECASE)
-        return regex_combinada.sub(lambda m: mapa.get(m.group(0).lower(), m.group(0)), nome_loja)
+        res = regex_combinada.sub(lambda m: mapa.get(m.group(0).lower(), m.group(0)), nome_loja)
+        return re.sub(r" {2,}", " ", res).strip()
+
+    def _aplicar_regras_nome(self, nome_loja: str, grupo: str) -> str:
+        regras_snapshot = list(self.regras_nomes)
+        return self._aplicar_regras_lista(nome_loja, grupo, regras_snapshot)
 
     def _carregar_pastas_enviadas(self) -> set:
         if os.path.exists(PASTAS_ENVIADAS_FILE):
@@ -582,6 +660,57 @@ class RoboInterface:
         self._log(f"[SISTEMA] Limpeza manual: {apagadas} pasta(s) de lojas já enviadas removida(s).")
         messagebox.showinfo("Concluído", f"{apagadas} pasta(s) de fotos enviadas apagada(s) com sucesso!")
 
+    def apagar_fotos_reprovadas(self):
+        if self.running:
+            messagebox.showwarning("Em execução", "Pause ou pare o envio antes de apagar as fotos reprovadas.")
+            return
+
+        os.makedirs(config.REPROVADAS_DIR, exist_ok=True)
+        raiz_reprov = os.path.realpath(config.REPROVADAS_DIR)
+
+        qtd_pastas = 0
+        qtd_arquivos = 0
+        itens_raiz = []
+        for nome in os.listdir(raiz_reprov):
+            caminho = os.path.join(raiz_reprov, nome)
+            itens_raiz.append(caminho)
+            if os.path.isdir(caminho):
+                qtd_pastas += 1
+                for _, _, arqs in os.walk(caminho):
+                    qtd_arquivos += len(arqs)
+            elif os.path.isfile(caminho):
+                qtd_arquivos += 1
+
+        if not itens_raiz:
+            messagebox.showinfo(
+                "Apagar Fotos Reprovadas",
+                "A pasta de fotos reprovadas já está vazia.",
+            )
+            return
+
+        if not messagebox.askyesno(
+            "Confirmar Limpeza de Reprovadas",
+            f"Deseja apagar todas as fotos reprovadas ({qtd_arquivos} arquivo(s) em {qtd_pastas} pasta(s))?\n\n"
+            "A pasta Aprovadas e o histórico (enviados.json) serão mantidos.",
+        ):
+            return
+
+        removidos_itens = 0
+        for caminho in itens_raiz:
+            try:
+                alvo_real = os.path.realpath(caminho)
+                if os.path.commonpath([raiz_reprov, alvo_real]) == raiz_reprov and alvo_real != raiz_reprov:
+                    if os.path.isdir(alvo_real):
+                        shutil.rmtree(alvo_real, ignore_errors=True)
+                    else:
+                        os.remove(alvo_real)
+                    removidos_itens += 1
+            except Exception:
+                pass
+
+        self._log(f"[SISTEMA] Limpeza manual: {qtd_arquivos} foto(s) reprovada(s) removida(s) ({qtd_pastas} pasta(s)).")
+        messagebox.showinfo("Concluído", f"Fotos reprovadas apagadas com sucesso ({qtd_arquivos} arquivo(s))!")
+
     # ---------------- Helpers Visuais ----------------
     def _criar_card(self, parent, titulo: str | None = None, pady=(6, 4)):
         card = ctk.CTkFrame(
@@ -630,7 +759,11 @@ class RoboInterface:
         chk.pack(padx=(8, 10), pady=4)
         return pill, chk
 
-    def _criar_btn_secundario(self, parent, texto: str, command, width: int = 0, **kwargs):
+    def _criar_btn_secundario(self, parent, texto: str, command, width: int = 10, **kwargs):
+        fg = kwargs.pop("fg_color", COR_BTN)
+        hv = kwargs.pop("hover_color", COR_BTN_HOVER)
+        bd = kwargs.pop("border_color", COR_BTN_BORDER)
+        tc = kwargs.pop("text_color", "#DCE7F5")
         return ctk.CTkButton(
             parent,
             text=texto,
@@ -638,11 +771,11 @@ class RoboInterface:
             width=width,
             height=30,
             corner_radius=8,
-            fg_color=COR_BTN,
-            hover_color=COR_BTN_HOVER,
+            fg_color=fg,
+            hover_color=hv,
             border_width=1,
-            border_color=COR_BTN_BORDER,
-            text_color="#DCE7F5",
+            border_color=bd,
+            text_color=tc,
             font=("Segoe UI", 11),
             **kwargs,
         )
@@ -722,10 +855,6 @@ class RoboInterface:
         # === 2. Regras de Coleta, Rigor da IA e Fluxo ===
         card2 = self._criar_card(self.root, "⚙  2. Regras de Coleta, Rigor da IA e Fluxo", pady=5)
         cfg_atual = config.carregar_config_runtime()
-        ia_tipos_salvos = cfg_atual.get("IA_TIPOS_ATIVOS")
-        if not isinstance(ia_tipos_salvos, list):
-            ia_tipos_salvos = ["GIRO", "ANTES", "APOS", "OUTRO"]
-        ia_set = {str(x).upper() for x in ia_tipos_salvos}
 
         # Linha 2.1: Coletar / Enviar + Nomenclatura
         r21 = ctk.CTkFrame(card2, fg_color="transparent")
@@ -757,21 +886,21 @@ class RoboInterface:
             font=("Segoe UI", 11, "bold"),
         ).pack(side="right")
 
-        # Linha 2.2: Validar com IA + tipos da IA
+        # Linha 2.2: Validar com IA -> por padrão ao abrir o app, APENAS GIRO marcado
         r22 = ctk.CTkFrame(card2, fg_color="transparent")
         r22.pack(fill="x", padx=14, pady=(0, 7))
 
-        self.var_usar_ia = tk.BooleanVar(value=bool(cfg_atual.get("USAR_IA", True)))
-        self.var_ia_giro = tk.BooleanVar(value=("GIRO" in ia_set))
-        self.var_ia_antes = tk.BooleanVar(value=("ANTES" in ia_set))
-        self.var_ia_apos = tk.BooleanVar(value=("APOS" in ia_set))
-        self.var_ia_outro = tk.BooleanVar(value=("OUTRO" in ia_set))
+        self.var_usar_ia = tk.BooleanVar(value=True)
+        self.var_ia_giro = tk.BooleanVar(value=True)
+        self.var_ia_antes = tk.BooleanVar(value=False)
+        self.var_ia_apos = tk.BooleanVar(value=False)
+        self.var_ia_outro = tk.BooleanVar(value=False)
 
         ctk.CTkCheckBox(
             r22,
             text="Validar com IA:",
             variable=self.var_usar_ia,
-            command=self._atualizar_estado_checkboxes_ia,
+            command=self._ao_alterar_validacao_ia,
             width=115,
             checkbox_width=16,
             checkbox_height=16,
@@ -783,14 +912,14 @@ class RoboInterface:
             font=("Segoe UI", 11),
         ).pack(side="left")
 
-        self.pill_ia_giro, self.chk_ia_giro = self._criar_pill_checkbox(r22, "Giro", self.var_ia_giro, self._salvar_preferencias_ia)
-        self.pill_ia_antes, self.chk_ia_antes = self._criar_pill_checkbox(r22, "Antes", self.var_ia_antes, self._salvar_preferencias_ia)
-        self.pill_ia_apos, self.chk_ia_apos = self._criar_pill_checkbox(r22, "Após / Depois", self.var_ia_apos, self._salvar_preferencias_ia)
-        self.pill_ia_outro, self.chk_ia_outro = self._criar_pill_checkbox(r22, "Outros", self.var_ia_outro, self._salvar_preferencias_ia)
+        self.pill_ia_giro, self.chk_ia_giro = self._criar_pill_checkbox(r22, "Giro", self.var_ia_giro, self._ao_alterar_validacao_ia)
+        self.pill_ia_antes, self.chk_ia_antes = self._criar_pill_checkbox(r22, "Antes", self.var_ia_antes, self._ao_alterar_validacao_ia)
+        self.pill_ia_apos, self.chk_ia_apos = self._criar_pill_checkbox(r22, "Após / Depois", self.var_ia_apos, self._ao_alterar_validacao_ia)
+        self.pill_ia_outro, self.chk_ia_outro = self._criar_pill_checkbox(r22, "Outros", self.var_ia_outro, self._ao_alterar_validacao_ia)
 
         ctk.CTkLabel(
             r22,
-            text="(desmarcados são enviados sem passar pela IA)",
+            text="(editável mesmo durante o envio — desmarcados vão direto)",
             text_color=COR_TXT_MUTED,
             font=("Segoe UI", 10),
         ).pack(side="left", padx=(4, 0))
@@ -802,6 +931,7 @@ class RoboInterface:
         ctk.CTkLabel(r23, text="Rigor da IA:", width=115, anchor="w", text_color="#C7D6EA", font=("Segoe UI", 11)).pack(side="left")
         nivel_salvo = ai_validator.carregar_criterios_salvos().get("nivel", "Padrão da Equipe")
         self.var_rigor = tk.StringVar(value=nivel_salvo)
+        self.live_nivel_rigor = nivel_salvo
         self.combo_rigor = ctk.CTkOptionMenu(
             r23,
             variable=self.var_rigor,
@@ -857,14 +987,14 @@ class RoboInterface:
 
         ctk.CTkLabel(r24, text="Pausa:", text_color="#C7D6EA", font=("Segoe UI", 11)).pack(side="left", padx=(0, 5))
         self.var_pausa = tk.IntVar(value=cfg_atual.get("PAUSA_ENTRE_LOJAS_SEGUNDOS", 5))
-        DarkStepper(r24, self.var_pausa, minimo=1, maximo=120, width=74).pack(side="left")
+        DarkStepper(r24, self.var_pausa, minimo=1, maximo=120, width=74, on_change=self._ao_alterar_pausa).pack(side="left")
         ctk.CTkLabel(r24, text="s", text_color=COR_TXT_MUTED, font=("Segoe UI", 11)).pack(side="left", padx=(4, 14))
 
         ctk.CTkLabel(r24, text="Máx. Págs (0=todas):", text_color="#C7D6EA", font=("Segoe UI", 11)).pack(side="left", padx=(0, 5))
         self.var_max_pag = tk.IntVar(value=0)
         DarkStepper(r24, self.var_max_pag, minimo=0, maximo=500, width=74).pack(side="left")
 
-        self._atualizar_estado_checkboxes_ia(salvar=False)
+        self._sincronizar_estado_validacao_live(logar_se_rodando=False)
 
         # === 3. Execução e Ferramentas ===
         card3 = self._criar_card(self.root, "▷  3. Execução e Ferramentas", pady=5)
@@ -944,18 +1074,29 @@ class RoboInterface:
         r32.pack(fill="x", padx=14, pady=(0, 12))
 
         self.btn_fila = self._criar_btn_secundario(r32, "📋 Fila e Histórico", self.abrir_fila_historico)
-        self.btn_fila.pack(side="left", padx=(0, 6))
+        self.btn_fila.pack(side="left", padx=(0, 5))
 
-        self._criar_btn_secundario(r32, "📂 Pasta Aprovadas", lambda: self.abrir_pasta(config.DOWNLOADS_DIR)).pack(side="left", padx=(0, 6))
-        self._criar_btn_secundario(r32, "📂 Pasta Reprovadas", lambda: self.abrir_pasta(config.REPROVADAS_DIR)).pack(side="left", padx=(0, 6))
-        self._criar_btn_secundario(r32, "⬇ Exportar CSV", self.exportar_relatorio).pack(side="left", padx=(0, 6))
-        self._criar_btn_secundario(r32, "🌐 Atualizações (GitHub)", self.abrir_config_atualizacao).pack(side="left", padx=(0, 6))
+        self._criar_btn_secundario(r32, "📂 Pasta Aprovadas", lambda: self.abrir_pasta(config.DOWNLOADS_DIR)).pack(side="left", padx=(0, 5))
+        self._criar_btn_secundario(r32, "📂 Pasta Reprovadas", lambda: self.abrir_pasta(config.REPROVADAS_DIR)).pack(side="left", padx=(0, 5))
+        self._criar_btn_secundario(r32, "⬇ Exportar CSV", self.exportar_relatorio).pack(side="left", padx=(0, 5))
+        self._criar_btn_secundario(r32, "🌐 Atualizações", self.abrir_config_atualizacao).pack(side="left", padx=(0, 5))
 
-        self.btn_apagar_enviadas = self._criar_btn_secundario(r32, "✕ Apagar Fotos Enviadas", self.apagar_fotos_enviadas)
+        self.btn_apagar_enviadas = self._criar_btn_secundario(r32, "✕ Apagar Enviadas", self.apagar_fotos_enviadas)
         self.btn_apagar_enviadas.pack(side="right")
 
+        self.btn_apagar_reprovadas = self._criar_btn_secundario(
+            r32,
+            "✕ Apagar Reprovadas",
+            self.apagar_fotos_reprovadas,
+            fg_color="#342028",
+            hover_color="#492B36",
+            border_color="#633645",
+            text_color="#FCA5A5",
+        )
+        self.btn_apagar_reprovadas.pack(side="right", padx=(0, 5))
+
         self.btn_limpar_hist = self._criar_btn_secundario(r32, "🗑 Limpar Histórico", self.limpar_historico)
-        self.btn_limpar_hist.pack(side="right", padx=(0, 6))
+        self.btn_limpar_hist.pack(side="right", padx=(0, 5))
 
         # === 4. Resumo em Tempo Real (5 KPI Cards coloridos) ===
         ctk.CTkLabel(
@@ -1361,6 +1502,9 @@ class RoboInterface:
 
     def ler_conversa_aberta_manual(self):
         if not self.navegador_aberto or not self.browser.verificar_navegador_ativo():
+            self.navegador_aberto = False
+            self._atualizar_label_grupo("")
+            self.btn_iniciar.configure(state="disabled")
             messagebox.showinfo(
                 "Navegador Fechado",
                 "Clique primeiro em '1. Abrir OneTrade e WhatsApp' e abra o grupo desejado no WhatsApp Web.",
@@ -1441,7 +1585,7 @@ class RoboInterface:
 
         return False
 
-    # ---------------- Janelas de Configuração e Atualização ----------------
+    # ---------------- Validação IA em Tempo Real & Configurações ----------------
     def _atualizar_badge_api(self):
         chave = ai_validator.obter_chave_atual()
 
@@ -1467,17 +1611,15 @@ class RoboInterface:
             tipos.add("OUTRO")
         return tipos
 
-    def _salvar_preferencias_ia(self):
-        try:
-            config.salvar_config_runtime(
-                USAR_IA=bool(self.var_usar_ia.get()),
-                IA_TIPOS_ATIVOS=sorted(list(self._obter_tipos_ia_selecionados())),
-            )
-        except Exception:
-            pass
-
-    def _atualizar_estado_checkboxes_ia(self, salvar: bool = True):
+    def _sincronizar_estado_validacao_live(self, logar_se_rodando: bool = True):
         ativo = bool(self.var_usar_ia.get())
+        tipos = self._obter_tipos_ia_selecionados()
+        rigor = self.var_rigor.get()
+
+        self.live_usar_ia = ativo
+        self.live_tipos_ia = set(tipos)
+        self.live_nivel_rigor = rigor
+
         estado = "normal" if ativo else "disabled"
         cor_borda = "#324966" if ativo else "#243142"
         cor_bg = "#1D2B3D" if ativo else "#16202D"
@@ -1489,13 +1631,32 @@ class RoboInterface:
         ):
             chk.configure(state=estado)
             pill.configure(fg_color=cor_bg, border_color=cor_borda)
-        if salvar:
-            self._salvar_preferencias_ia()
+
+        if logar_se_rodando and self.running:
+            if not ativo:
+                self._log("[IA] Validação alterada em tempo real: IA DESATIVADA (próximas fotos aprovadas direto).")
+            elif not tipos:
+                self._log("[IA] Validação alterada em tempo real: nenhum tipo marcado (próximas fotos aprovadas direto).")
+            else:
+                lista_txt = ", ".join(sorted(tipos))
+                self._log(f"[IA] Validação alterada em tempo real: Tipos=[{lista_txt}] | Rigor={rigor}.")
+
+    def _ao_alterar_validacao_ia(self):
+        self._sincronizar_estado_validacao_live(logar_se_rodando=True)
 
     def _ao_mudar_rigor(self, _valor=None):
         nivel = self.var_rigor.get()
+        self.live_nivel_rigor = nivel
         ai_validator.salvar_nivel_rigor(nivel)
-        self._log(f"[IA] Nível de rigor alterado para: {nivel}")
+        if self.running:
+            self._log(f"[IA] Rigor alterado em tempo real para: {nivel} (já vale para a próxima foto).")
+        else:
+            self._log(f"[IA] Nível de rigor alterado para: {nivel}")
+
+    def _ao_alterar_pausa(self, novo_valor: int):
+        self.live_pausa_seg = max(1, int(novo_valor))
+        if self.running:
+            self._log(f"[SISTEMA] Pausa entre lojas ajustada em tempo real para {self.live_pausa_seg}s.")
 
     def abrir_config_api(self):
         win = ctk.CTkToplevel(self.root)
@@ -1659,7 +1820,11 @@ class RoboInterface:
             e = txt_exec.get("1.0", "end").strip()
             ai_validator.salvar_criterios(g, e, nivel="Personalizado")
             self.var_rigor.set("Personalizado")
-            self._log("[IA] Critérios personalizados salvos!")
+            self.live_nivel_rigor = "Personalizado"
+            if self.running:
+                self._log("[IA] Critérios personalizados salvos em tempo real (já valem para a próxima foto)!")
+            else:
+                self._log("[IA] Critérios personalizados salvos!")
             win.destroy()
 
         self._criar_btn_secundario(barra, "Cancelar", win.destroy, width=90).pack(side="right", padx=(8, 0))
@@ -1673,11 +1838,12 @@ class RoboInterface:
             font=("Segoe UI", 11, "bold"),
         ).pack(side="right")
 
+    # ---------------- Tabela Editável Estilo Planilha (De → Para) ----------------
     def abrir_editor_nomes(self):
         win = ctk.CTkToplevel(self.root)
-        win.title("Nomenclatura de Lojas (Substituição De → Para)")
-        win.geometry("720x520")
-        win.minsize(640, 440)
+        win.title("Nomenclatura de Lojas — Tabela Editável (De → Para)")
+        win.geometry("880x610")
+        win.minsize(760, 480)
         win.configure(fg_color=COR_BG)
         win.transient(self.root)
         win.grab_set()
@@ -1685,77 +1851,104 @@ class RoboInterface:
 
         ctk.CTkLabel(
             win,
-            text="Troque códigos/números de loja apenas na legenda do WhatsApp (ex: 615 → R05).\n"
-                 "Em 'Grupo', deixe * para valer em qualquer conversa ou digite parte do nome do grupo.",
+            text="Digite direto nas células ou copie do Excel e aperte Ctrl+V na tabela: "
+                 "2 colunas (De | Para) ou 3 colunas (Grupo | De | Para).",
             justify="left",
             text_color="#C7D6EA",
             font=("Segoe UI", 11),
-        ).pack(anchor="w", padx=16, pady=(12, 8))
+        ).pack(anchor="w", padx=16, pady=(10, 6))
 
-        frame_add = ctk.CTkFrame(win, fg_color=COR_CARD, border_width=1, border_color=COR_CARD_BORDER, corner_radius=10)
-        frame_add.pack(fill="x", padx=14, pady=4)
-        inner_add = ctk.CTkFrame(frame_add, fg_color="transparent")
-        inner_add.pack(fill="x", padx=10, pady=10)
+        # Barra superior de ferramentas da tabela
+        toolbar = ctk.CTkFrame(win, fg_color=COR_CARD, border_width=1, border_color=COR_CARD_BORDER, corner_radius=10)
+        toolbar.pack(fill="x", padx=14, pady=(0, 6))
+        tb_in = ctk.CTkFrame(toolbar, fg_color="transparent")
+        tb_in.pack(fill="x", padx=10, pady=8)
 
-        ctk.CTkLabel(inner_add, text="Grupo (*=todos):", text_color=COR_TXT_MUTED).pack(side="left")
-        var_g = tk.StringVar(value=self.grupo_ativo_nome or "*")
-        ctk.CTkEntry(inner_add, textvariable=var_g, width=140, fg_color=COR_INPUT, border_color=COR_BTN_BORDER).pack(side="left", padx=(6, 10))
+        ctk.CTkLabel(tb_in, text="Grupo padrão (*=todos):", text_color=COR_TXT_MUTED, font=("Segoe UI", 11)).pack(side="left")
+        var_grupo_padrao = tk.StringVar(value=self.grupo_ativo_nome or "*")
+        ctk.CTkEntry(
+            tb_in,
+            textvariable=var_grupo_padrao,
+            width=155,
+            height=28,
+            fg_color=COR_INPUT,
+            border_color=COR_BTN_BORDER,
+            text_color=COR_TXT,
+        ).pack(side="left", padx=(6, 4))
 
-        ctk.CTkLabel(inner_add, text="De:", text_color=COR_TXT_MUTED).pack(side="left")
-        var_de = tk.StringVar()
-        ctk.CTkEntry(inner_add, textvariable=var_de, width=105, fg_color=COR_INPUT, border_color=COR_BTN_BORDER).pack(side="left", padx=(6, 10))
+        self._criar_btn_secundario(tb_in, "* Todos", lambda: var_grupo_padrao.set("*"), width=62).pack(side="left", padx=(0, 10))
 
-        ctk.CTkLabel(inner_add, text="Para:", text_color=COR_TXT_MUTED).pack(side="left")
-        var_para = tk.StringVar()
-        ctk.CTkEntry(inner_add, textvariable=var_para, width=105, fg_color=COR_INPUT, border_color=COR_BTN_BORDER).pack(side="left", padx=(6, 10))
+        lbl_contagem = ctk.CTkLabel(tb_in, text="0 regra(s)", text_color="#60A5FA", font=("Segoe UI", 11, "bold"))
+        lbl_contagem.pack(side="right", padx=(6, 2))
 
-        frame_t = ctk.CTkFrame(win, fg_color="#121A24", border_width=1, border_color=COR_CARD_BORDER, corner_radius=10)
-        frame_t.pack(fill="both", expand=True, padx=14, pady=8)
+        # Container da grade estilo Excel
+        box_grade = ctk.CTkFrame(win, fg_color="#101720", border_width=1, border_color=COR_CARD_BORDER, corner_radius=10)
+        box_grade.pack(fill="both", expand=True, padx=14, pady=4)
 
-        tree = ttk.Treeview(frame_t, columns=("grupo", "de", "para"), show="headings", style="Dark.Treeview")
-        tree.heading("grupo", text="Grupo / Cliente")
-        tree.heading("de", text="Substituir (De)")
-        tree.heading("para", text="Por (Para)")
-        tree.column("grupo", width=240)
-        tree.column("de", width=190)
-        tree.column("para", width=190)
-        tree.pack(fill="both", expand=True, padx=2, pady=2)
+        header_grid = tk.Frame(box_grade, bg="#1F2C3E")
+        header_grid.pack(fill="x", padx=(2, 18), pady=(2, 0))
+        header_grid.grid_columnconfigure(0, minsize=44)
+        header_grid.grid_columnconfigure(1, weight=2, uniform="depara")
+        header_grid.grid_columnconfigure(2, weight=3, uniform="depara")
+        header_grid.grid_columnconfigure(3, weight=3, uniform="depara")
+        header_grid.grid_columnconfigure(4, minsize=36)
 
-        def _render_tree():
-            for item in tree.get_children():
-                tree.delete(item)
-            for idx, r in enumerate(self.regras_nomes):
-                tree.insert("", "end", iid=str(idx), values=(r.get("grupo", "*"), r.get("de", ""), r.get("para", "")))
+        estilo_hdr = {"bg": "#1F2C3E", "fg": "#DCE8F7", "font": ("Segoe UI", 9, "bold"), "pady": 6}
+        tk.Label(header_grid, text="#", width=4, **estilo_hdr).grid(row=0, column=0, sticky="ew")
+        tk.Label(header_grid, text="Grupo (* = todos)", anchor="w", padx=6, **estilo_hdr).grid(row=0, column=1, sticky="ew")
+        tk.Label(header_grid, text="Substituir (De)", anchor="w", padx=6, **estilo_hdr).grid(row=0, column=2, sticky="ew")
+        tk.Label(header_grid, text="Por (Para)", anchor="w", padx=6, **estilo_hdr).grid(row=0, column=3, sticky="ew")
+        tk.Label(header_grid, text="", width=3, **estilo_hdr).grid(row=0, column=4, sticky="ew")
 
-        def _adicionar():
-            g = var_g.get().strip() or "*"
-            d = var_de.get().strip()
-            p = var_para.get().strip()
-            if not d:
-                messagebox.showwarning("Atenção", "Preencha o campo 'De' (ex: 615).", parent=win)
-                return
-            self.regras_nomes.append({"grupo": g, "de": d, "para": p})
-            self._salvar_regras_nomes()
-            var_de.set("")
-            var_para.set("")
-            _render_tree()
-            _atualizar_preview()
+        corpo_grade = tk.Frame(box_grade, bg="#101720")
+        corpo_grade.pack(fill="both", expand=True, padx=2, pady=2)
 
-        def _remover():
-            sel = tree.selection()
-            if not sel:
-                return
-            for iid in sorted([int(i) for i in sel], reverse=True):
-                if 0 <= iid < len(self.regras_nomes):
-                    self.regras_nomes.pop(iid)
-            self._salvar_regras_nomes()
-            _render_tree()
-            _atualizar_preview()
+        canvas = tk.Canvas(corpo_grade, bg="#101720", highlightthickness=0, bd=0)
+        sb_y = ttk.Scrollbar(corpo_grade, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb_y.set)
+        canvas.pack(side="left", fill="both", expand=True)
+        sb_y.pack(side="right", fill="y")
 
-        ctk.CTkButton(inner_add, text="+ Adicionar", command=_adicionar, width=96, height=28, fg_color="#237EE3", hover_color="#1B6BC4").pack(side="right")
+        grid_frame = tk.Frame(canvas, bg="#101720")
+        grid_frame.grid_columnconfigure(0, minsize=44)
+        grid_frame.grid_columnconfigure(1, weight=2, uniform="depara")
+        grid_frame.grid_columnconfigure(2, weight=3, uniform="depara")
+        grid_frame.grid_columnconfigure(3, weight=3, uniform="depara")
+        grid_frame.grid_columnconfigure(4, minsize=36)
 
-        _render_tree()
+        canvas_win_id = canvas.create_window((0, 0), window=grid_frame, anchor="nw")
 
+        def _sync_scrollregion(_event=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def _sync_canvas_width(event):
+            canvas.itemconfigure(canvas_win_id, width=event.width)
+
+        grid_frame.bind("<Configure>", _sync_scrollregion)
+        canvas.bind("<Configure>", _sync_canvas_width)
+
+        def _on_mousewheel(event):
+            if canvas.winfo_exists():
+                canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        canvas.bind("<MouseWheel>", _on_mousewheel)
+        grid_frame.bind("<MouseWheel>", _on_mousewheel)
+
+        linhas_widgets = []
+        em_lote = {"ativo": False}
+
+        def _extrair_regras_atuais() -> list[dict]:
+            regras = []
+            for lw in linhas_widgets:
+                d = lw["var_de"].get().strip()
+                if not d:
+                    continue
+                g = lw["var_g"].get().strip() or "*"
+                p = lw["var_para"].get().strip()
+                regras.append({"grupo": g, "de": d, "para": p})
+            return regras
+
+        # Preview ao vivo
         c_prev = self._criar_card(win, "Testar Regra ao Vivo", pady=4)
         row_prev = ctk.CTkFrame(c_prev, fg_color="transparent")
         row_prev.pack(fill="x", padx=12, pady=(0, 10))
@@ -1763,22 +1956,417 @@ class RoboInterface:
         var_teste = tk.StringVar(value="615 FORT ATACADISTA - SBC")
         lbl_resultado = ctk.CTkLabel(row_prev, text="", text_color="#4ADE80", font=("Segoe UI", 11, "bold"))
 
-        def _atualizar_preview(*_args):
-            grupo_ref = self.grupo_ativo_nome or var_g.get().strip()
-            res = self._aplicar_regras_nome(var_teste.get(), grupo_ref)
-            lbl_resultado.configure(text=f"Saída no WhatsApp: {res}")
+        def _atualizar_estado_visual(*_args):
+            if em_lote["ativo"]:
+                return
+            regras_temp = _extrair_regras_atuais()
+            lbl_contagem.configure(text=f"{len(regras_temp)} regra(s) preenchida(s)")
+            grupo_ref = self.grupo_ativo_nome or var_grupo_padrao.get().strip()
+            res = self._aplicar_regras_lista(var_teste.get(), grupo_ref, regras_temp)
+            lbl_resultado.configure(text=f"Saída no WhatsApp:  {res}")
 
-        var_teste.trace_add("write", _atualizar_preview)
-        var_g.trace_add("write", _atualizar_preview)
-        ctk.CTkEntry(row_prev, textvariable=var_teste, width=280, fg_color=COR_INPUT, border_color=COR_BTN_BORDER).pack(side="left", padx=(0, 12))
+        var_teste.trace_add("write", _atualizar_estado_visual)
+        var_grupo_padrao.trace_add("write", _atualizar_estado_visual)
+        ctk.CTkEntry(row_prev, textvariable=var_teste, width=290, fg_color=COR_INPUT, border_color=COR_BTN_BORDER).pack(side="left", padx=(0, 12))
         lbl_resultado.pack(side="left")
-        _atualizar_preview()
+
+        def _focar_celula(r_idx: int, c_idx: int):
+            if r_idx < 0:
+                return
+            while r_idx >= len(linhas_widgets):
+                _adicionar_linha()
+            alvo = linhas_widgets[r_idx]["entries"][c_idx]
+            alvo.focus_set()
+            alvo.icursor("end")
+            canvas.update_idletasks()
+            total_h = max(1, grid_frame.winfo_height())
+            y_top = alvo.winfo_y()
+            vis_h = canvas.winfo_height()
+            atual_top = canvas.canvasy(0)
+            if y_top < atual_top or y_top + 30 > atual_top + vis_h:
+                canvas.yview_moveto(max(0.0, (y_top - vis_h * 0.4) / total_h))
+
+        def _parsear_linhas_texto(texto: str) -> list[tuple[str | None, str, str]]:
+            linhas_brutas = [ln for ln in (texto or "").replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln.strip()]
+            resultado = []
+            for idx_ln, ln in enumerate(linhas_brutas):
+                if "\t" in ln:
+                    partes = [p.strip() for p in ln.split("\t")]
+                elif ";" in ln:
+                    partes = [p.strip() for p in next(csv.reader([ln], delimiter=";"))]
+                else:
+                    partes = [p.strip() for p in next(csv.reader([ln], delimiter=","))]
+
+                partes_limpas = [p for p in partes]
+                if len(partes_limpas) >= 3:
+                    g, d, p = partes_limpas[0], partes_limpas[1], partes_limpas[2]
+                elif len(partes_limpas) == 2:
+                    g, d, p = None, partes_limpas[0], partes_limpas[1]
+                else:
+                    continue
+
+                if idx_ln == 0 and d.lower() in ("de", "substituir", "substituir (de)", "codigo", "código") and p.lower() in ("para", "por", "por (para)", "novo"):
+                    continue
+                if d:
+                    resultado.append((g, d, p))
+            return resultado
+
+        def _colar_bloco_a_partir_de(texto: str, linha_inicial: int) -> int:
+            pares = _parsear_linhas_texto(texto)
+            if not pares:
+                return 0
+            grupo_def = var_grupo_padrao.get().strip() or "*"
+            em_lote["ativo"] = True
+            try:
+                necessarias = linha_inicial + len(pares) + 3
+                while len(linhas_widgets) < necessarias:
+                    _adicionar_linha()
+                for offset, (g, d, p) in enumerate(pares):
+                    lw = linhas_widgets[linha_inicial + offset]
+                    grupo_final = g if (g is not None and g != "") else (lw["var_g"].get().strip() or grupo_def)
+                    lw["var_g"].set(grupo_final)
+                    lw["var_de"].set(d)
+                    lw["var_para"].set(p)
+            finally:
+                em_lote["ativo"] = False
+            _sync_scrollregion()
+            _atualizar_estado_visual()
+            return len(pares)
+
+        def _primeira_linha_livre() -> int:
+            for idx_l, lw in enumerate(linhas_widgets):
+                if not lw["var_de"].get().strip() and not lw["var_para"].get().strip():
+                    return idx_l
+            return len(linhas_widgets)
+
+        def _colar_do_excel_botao():
+            try:
+                clip = win.clipboard_get()
+            except Exception:
+                messagebox.showwarning("Área de Transferência Vazia", "Copie primeiro as colunas De / Para no Excel (Ctrl+C).", parent=win)
+                return
+            qtd = _colar_bloco_a_partir_de(clip, _primeira_linha_livre())
+            if qtd == 0:
+                messagebox.showwarning(
+                    "Formato não reconhecido",
+                    "Copie pelo menos 2 colunas do Excel (De | Para) ou 3 colunas (Grupo | De | Para) e tente novamente.",
+                    parent=win,
+                )
+
+        def _remover_linha(idx_alvo: int):
+            if not (0 <= idx_alvo < len(linhas_widgets)):
+                return
+            em_lote["ativo"] = True
+            try:
+                for i in range(idx_alvo, len(linhas_widgets) - 1):
+                    prox = linhas_widgets[i + 1]
+                    linhas_widgets[i]["var_g"].set(prox["var_g"].get())
+                    linhas_widgets[i]["var_de"].set(prox["var_de"].get())
+                    linhas_widgets[i]["var_para"].set(prox["var_para"].get())
+                ult = linhas_widgets[-1]
+                ult["var_g"].set("")
+                ult["var_de"].set("")
+                ult["var_para"].set("")
+            finally:
+                em_lote["ativo"] = False
+            _atualizar_estado_visual()
+
+        def _adicionar_linha(g_val: str = "", de_val: str = "", para_val: str = ""):
+            r_idx = len(linhas_widgets)
+            var_g = tk.StringVar(value=g_val)
+            var_de = tk.StringVar(value=de_val)
+            var_para = tk.StringVar(value=para_val)
+
+            bg_linha = "#151F2E" if r_idx % 2 == 0 else "#131C29"
+            lbl_num = tk.Label(
+                grid_frame,
+                text=str(r_idx + 1),
+                bg="#101720",
+                fg="#6E84A1",
+                font=("Consolas", 9),
+                width=4,
+            )
+            lbl_num.grid(row=r_idx, column=0, padx=(2, 2), pady=1, sticky="ew")
+
+            cfg_ent = {
+                "bg": bg_linha,
+                "fg": "#EAF1FA",
+                "insertbackground": "#60A5FA",
+                "selectbackground": "#237EE3",
+                "selectforeground": "#FFFFFF",
+                "relief": "flat",
+                "font": ("Segoe UI", 10),
+                "highlightthickness": 1,
+                "highlightbackground": "#26364B",
+                "highlightcolor": "#3B82F6",
+            }
+            ent_g = tk.Entry(grid_frame, textvariable=var_g, **cfg_ent)
+            ent_de = tk.Entry(grid_frame, textvariable=var_de, **cfg_ent)
+            ent_para = tk.Entry(grid_frame, textvariable=var_para, **cfg_ent)
+
+            ent_g.grid(row=r_idx, column=1, padx=2, pady=1, ipady=4, sticky="ew")
+            ent_de.grid(row=r_idx, column=2, padx=2, pady=1, ipady=4, sticky="ew")
+            ent_para.grid(row=r_idx, column=3, padx=2, pady=1, ipady=4, sticky="ew")
+
+            btn_del = tk.Button(
+                grid_frame,
+                text="✕",
+                bg="#1A2433",
+                fg="#94A3B8",
+                activebackground="#4E252D",
+                activeforeground="#F87171",
+                relief="flat",
+                bd=0,
+                cursor="hand2",
+                font=("Segoe UI", 8, "bold"),
+                width=3,
+                command=lambda idx=r_idx: _remover_linha(idx),
+            )
+            btn_del.grid(row=r_idx, column=4, padx=(2, 4), pady=1, ipady=2)
+
+            entries = (ent_g, ent_de, ent_para)
+            for c_idx, ent in enumerate(entries):
+                ent.bind("<MouseWheel>", _on_mousewheel)
+                ent.bind("<Return>", lambda _e, r=r_idx, c=c_idx: (_focar_celula(r + 1, c), "break")[1])
+                ent.bind("<Down>", lambda _e, r=r_idx, c=c_idx: (_focar_celula(r + 1, c), "break")[1])
+                ent.bind("<Up>", lambda _e, r=r_idx, c=c_idx: (_focar_celula(r - 1, c), "break")[1])
+                ent.bind(
+                    "<Tab>",
+                    lambda _e, r=r_idx, c=c_idx: (
+                        _focar_celula(r, c + 1) if c < 2 else _focar_celula(r + 1, 0),
+                        "break",
+                    )[1],
+                )
+                ent.bind(
+                    "<Shift-Tab>",
+                    lambda _e, r=r_idx, c=c_idx: (
+                        _focar_celula(r, c - 1) if c > 0 else _focar_celula(max(0, r - 1), 2),
+                        "break",
+                    )[1],
+                )
+
+                def _ao_colar(_event, r=r_idx):
+                    try:
+                        clip = win.clipboard_get()
+                    except Exception:
+                        return None
+                    if "\n" in clip or "\r" in clip or "\t" in clip:
+                        qtd = _colar_bloco_a_partir_de(clip, r)
+                        if qtd > 0:
+                            return "break"
+                    return None
+
+                ent.bind("<<Paste>>", _ao_colar)
+
+            lbl_num.bind("<MouseWheel>", _on_mousewheel)
+            btn_del.bind("<MouseWheel>", _on_mousewheel)
+
+            def _ao_digitar_linha(*_args, r=r_idx):
+                if em_lote["ativo"]:
+                    return
+                lw_atual = linhas_widgets[r]
+                if lw_atual["var_de"].get().strip() and not lw_atual["var_g"].get().strip():
+                    em_lote["ativo"] = True
+                    lw_atual["var_g"].set(var_grupo_padrao.get().strip() or "*")
+                    em_lote["ativo"] = False
+                if r == len(linhas_widgets) - 1 and (lw_atual["var_de"].get().strip() or lw_atual["var_para"].get().strip()):
+                    _adicionar_linha()
+                _atualizar_estado_visual()
+
+            var_g.trace_add("write", lambda *_a: _atualizar_estado_visual())
+            var_de.trace_add("write", _ao_digitar_linha)
+            var_para.trace_add("write", _ao_digitar_linha)
+
+            linhas_widgets.append({
+                "var_g": var_g,
+                "var_de": var_de,
+                "var_para": var_para,
+                "entries": entries,
+            })
+
+        def _carregar_dados_na_grade(lista_regras: list[dict]):
+            em_lote["ativo"] = True
+            try:
+                alvo_linhas = max(len(lista_regras) + 15, 18)
+                while len(linhas_widgets) < alvo_linhas:
+                    _adicionar_linha()
+                for idx_l, lw in enumerate(linhas_widgets):
+                    if idx_l < len(lista_regras):
+                        reg = lista_regras[idx_l]
+                        lw["var_g"].set(reg.get("grupo", "*"))
+                        lw["var_de"].set(reg.get("de", ""))
+                        lw["var_para"].set(reg.get("para", ""))
+                    else:
+                        lw["var_g"].set("")
+                        lw["var_de"].set("")
+                        lw["var_para"].set("")
+            finally:
+                em_lote["ativo"] = False
+            _sync_scrollregion()
+            _atualizar_estado_visual()
+
+        def _adicionar_15_linhas():
+            em_lote["ativo"] = True
+            try:
+                for _ in range(15):
+                    _adicionar_linha()
+            finally:
+                em_lote["ativo"] = False
+            _sync_scrollregion()
+
+        def _limpar_tabela():
+            if not _extrair_regras_atuais():
+                return
+            if not messagebox.askyesno("Limpar Tabela", "Deseja apagar todas as linhas da tabela De → Para?", parent=win):
+                return
+            _carregar_dados_na_grade([])
+
+        def _importar_csv():
+            caminho = filedialog.askopenfilename(
+                title="Importar Tabela De → Para (CSV)",
+                initialdir=config.BASE_DIR,
+                filetypes=[("Planilha CSV / Texto", "*.csv *.txt *.tsv"), ("Todos os arquivos", "*.*")],
+                parent=win,
+            )
+            if not caminho:
+                return
+            conteudo = None
+            for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+                try:
+                    with open(caminho, "r", encoding=enc) as f:
+                        conteudo = f.read()
+                    break
+                except Exception:
+                    continue
+            if not conteudo:
+                messagebox.showerror("Erro", "Não foi possível ler o arquivo selecionado.", parent=win)
+                return
+
+            pares = _parsear_linhas_texto(conteudo)
+            if not pares:
+                messagebox.showwarning("Arquivo Vazio", "Nenhuma regra De → Para válida foi encontrada no arquivo.", parent=win)
+                return
+
+            atuais = _extrair_regras_atuais()
+            substituir = False
+            if atuais:
+                resp = messagebox.askyesnocancel(
+                    "Importar CSV",
+                    f"Foram encontradas {len(pares)} regra(s) no arquivo.\n\n"
+                    "Clique em 'Sim' para ADICIONAR ao final da tabela atual,\n"
+                    "ou em 'Não' para SUBSTITUIR toda a tabela atual.",
+                    parent=win,
+                )
+                if resp is None:
+                    return
+                substituir = not resp
+
+            if substituir:
+                grupo_def = var_grupo_padrao.get().strip() or "*"
+                novas = [{"grupo": (g or grupo_def), "de": d, "para": p} for g, d, p in pares]
+                _carregar_dados_na_grade(novas)
+            else:
+                _colar_bloco_a_partir_de(
+                    "\n".join(f"{g or (var_grupo_padrao.get().strip() or '*')}\t{d}\t{p}" for g, d, p in pares),
+                    _primeira_linha_livre(),
+                )
+
+        def _exportar_csv():
+            regras_atuais = _extrair_regras_atuais()
+            if not regras_atuais:
+                messagebox.showinfo("Exportar CSV", "A tabela está vazia.", parent=win)
+                return
+            caminho = filedialog.asksaveasfilename(
+                title="Exportar Tabela De → Para",
+                initialdir=config.BASE_DIR,
+                initialfile="regras_de_para.csv",
+                defaultextension=".csv",
+                filetypes=[("Planilha CSV (Excel)", "*.csv")],
+                parent=win,
+            )
+            if not caminho:
+                return
+            try:
+                with open(caminho, "w", encoding="utf-8-sig", newline="") as f:
+                    w = csv.writer(f, delimiter=";")
+                    w.writerow(["grupo", "de", "para"])
+                    for r in regras_atuais:
+                        w.writerow([r["grupo"], r["de"], r["para"]])
+                messagebox.showinfo("Exportado", f"{len(regras_atuais)} regra(s) salva(s) em:\n{caminho}", parent=win)
+            except Exception as e:
+                messagebox.showerror("Erro ao exportar", str(e), parent=win)
+
+        ctk.CTkButton(
+            tb_in,
+            text="📋 Colar do Excel",
+            command=_colar_do_excel_botao,
+            height=28,
+            width=128,
+            corner_radius=7,
+            fg_color="#237EE3",
+            hover_color="#1B6BC4",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="left", padx=(0, 5))
+        self._criar_btn_secundario(tb_in, "+ 15 Linhas", _adicionar_15_linhas).pack(side="left", padx=(0, 5))
+        self._criar_btn_secundario(tb_in, "📂 Importar CSV", _importar_csv).pack(side="left", padx=(0, 5))
+        self._criar_btn_secundario(tb_in, "⬇ Exportar CSV", _exportar_csv).pack(side="left", padx=(0, 5))
 
         barra = ctk.CTkFrame(win, fg_color="transparent")
-        barra.pack(fill="x", padx=14, pady=10)
-        self._criar_btn_secundario(barra, "🗑 Remover Regra Selecionada", _remover).pack(side="left")
-        self._criar_btn_secundario(barra, "Fechar", win.destroy, width=90).pack(side="right")
+        barra.pack(fill="x", padx=14, pady=(4, 10))
 
+        def _salvar_e_fechar(fechar: bool = True):
+            novas = _extrair_regras_atuais()
+            self.regras_nomes = novas
+            self._salvar_regras_nomes()
+            self._log(f"[SISTEMA] Tabela De → Para salva ({len(novas)} regra(s) ativa(s)).")
+            if fechar:
+                win.destroy()
+            else:
+                messagebox.showinfo("Tabela Salva", f"{len(novas)} regra(s) De → Para salva(s) com sucesso!", parent=win)
+
+        def _ao_fechar_editor():
+            atuais = _extrair_regras_atuais()
+            if atuais != self.regras_nomes:
+                resp = messagebox.askyesnocancel(
+                    "Salvar Alterações?",
+                    "Você alterou a tabela De → Para.\n\nDeseja salvar as alterações antes de fechar?",
+                    parent=win,
+                )
+                if resp is None:
+                    return
+                if resp is True:
+                    _salvar_e_fechar(fechar=True)
+                    return
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", _ao_fechar_editor)
+
+        self._criar_btn_secundario(
+            barra,
+            "🗑 Limpar Tabela",
+            _limpar_tabela,
+            fg_color="#342028",
+            hover_color="#492B36",
+            border_color="#633645",
+            text_color="#FCA5A5",
+        ).pack(side="left")
+
+        self._criar_btn_secundario(barra, "Cancelar", _ao_fechar_editor, width=95).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(
+            barra,
+            text="💾  Salvar Tabela",
+            command=lambda: _salvar_e_fechar(fechar=True),
+            height=34,
+            width=155,
+            corner_radius=8,
+            fg_color="#1A9C6E",
+            hover_color="#14805A",
+            font=("Segoe UI", 11, "bold"),
+        ).pack(side="right")
+
+        _carregar_dados_na_grade(self.regras_nomes)
+
+    # ---------------- Atualizações e Revisão ----------------
     def _verificar_atualizacao_silenciosa(self):
         try:
             info = updater.verificar_atualizacao(timeout=6.0)
@@ -2147,8 +2735,10 @@ class RoboInterface:
                     info = self.browser.run(lambda: whatsapp_sender.inspecionar_conversa_aberta(self.browser.page_whats))
                     if info.get("aberta"):
                         self._atualizar_label_grupo(info["nome"], bloqueado=bool(info.get("bloqueada")))
+                    else:
+                        self._atualizar_label_grupo("")
                 except Exception:
-                    pass
+                    self._atualizar_label_grupo("")
                 self._ui_safe(lambda: self.btn_iniciar.configure(state="normal"))
                 self._set_status("Pronto — filtre o OneTrade e abra o grupo", "#198754")
                 self._log(
@@ -2156,6 +2746,7 @@ class RoboInterface:
                     "2) Deixe o grupo aberto no WhatsApp Web; 3) Clique em '2. Iniciar / Retomar'."
                 )
             except Exception as e:
+                self.navegador_aberto = False
                 self._set_status("Erro ao abrir navegador", "#dc3545")
                 self._log(f"[ERRO] Falha ao abrir navegador: {e}")
             finally:
@@ -2174,6 +2765,7 @@ class RoboInterface:
         self.btn_ler_grupo.configure(state="disabled")
         self.btn_limpar_hist.configure(state="disabled")
         self.btn_apagar_enviadas.configure(state="disabled")
+        self.btn_apagar_reprovadas.configure(state="disabled")
         self.btn_pausar.configure(state="normal", text="⏸  Pausar")
         self.btn_parar.configure(state="normal")
         self._set_status("Simulando..." if opcoes["simulacao"] else f"Executando → {opcoes['grupo'][:24]}", "#198754")
@@ -2215,6 +2807,7 @@ class RoboInterface:
         except Exception:
             pausa_seg = 5
             self.var_pausa.set(5)
+        self.live_pausa_seg = pausa_seg
 
         try:
             max_pag = max(0, int(self.var_max_pag.get()))
@@ -2222,26 +2815,21 @@ class RoboInterface:
             max_pag = 0
             self.var_max_pag.set(0)
 
+        self._sincronizar_estado_validacao_live(logar_se_rodando=False)
         simulacao = bool(self.var_simulacao.get())
-        usar_ia = bool(self.var_usar_ia.get())
-        tipos_ia = self._obter_tipos_ia_selecionados()
-        if usar_ia and not tipos_ia:
+        if self.live_usar_ia and not self.live_tipos_ia:
             messagebox.showwarning(
                 "Tipos da IA",
                 "Marque pelo menos 1 tipo de foto na linha 'Validar com IA' (Giro, Antes, Após ou Outros) ou desmarque 'Validar com IA'.",
             )
             return
-        self._salvar_preferencias_ia()
+
         revisar_antes = bool(self.var_revisar_antes.get()) and not simulacao
-        nivel_rigor = self.var_rigor.get()
 
         opcoes_base = {
             "grupo": "SIMULACAO",
             "simulacao": simulacao,
             "revisar_antes": revisar_antes,
-            "usar_ia": usar_ia,
-            "tipos_ia": tipos_ia,
-            "nivel_rigor": nivel_rigor,
             "tipos_ativos": tipos_ativos,
             "pausa_seg": pausa_seg,
             "max_pag": max_pag,
@@ -2373,7 +2961,8 @@ class RoboInterface:
 
             except Exception as e:
                 def _erro_ini(err=str(e)):
-                    self.btn_iniciar.configure(state="normal")
+                    self.navegador_aberto = self.browser.verificar_navegador_ativo()
+                    self.btn_iniciar.configure(state="normal" if self.navegador_aberto else "disabled")
                     self.btn_abrir.configure(state="normal")
                     self._set_status("Erro ao validar WhatsApp", "#dc3545")
                     messagebox.showerror("Erro ao Validar WhatsApp", err)
@@ -2467,13 +3056,15 @@ class RoboInterface:
     # ---------------- Extração OneTrade ----------------
     def _focar_aba_onetrade(self):
         def _focus():
-            if self.browser.page_onetrade is None or self.browser.page_onetrade.is_closed():
+            if not self.browser._contexto_ativo() or self.browser.page_onetrade is None or self.browser.page_onetrade.is_closed():
                 raise RuntimeError("A aba do OneTrade foi fechada. Clique em '1. Abrir OneTrade e WhatsApp' novamente.")
             self.browser.page_onetrade.bring_to_front()
         self.browser.run(_focus)
 
     def _focar_aba_whats(self):
         def _focus():
+            if not self.browser._contexto_ativo():
+                raise RuntimeError("O navegador foi fechado. Clique em '1. Abrir OneTrade e WhatsApp' novamente.")
             if self.browser.page_whats is None or self.browser.page_whats.is_closed():
                 self.browser.page_whats = self.browser.context.new_page()
                 self.browser.page_whats.goto(whatsapp_sender.WHATS_URL)
@@ -2615,8 +3206,10 @@ class RoboInterface:
         if nome_legenda != loja:
             self._log(f"   [DE -> PARA] '{loja}' => '{nome_legenda}'")
 
+        pausa_efetiva = max(1, int(self.live_pausa_seg if self.live_pausa_seg else pausa_seg))
+
         self.browser.run(
-            lambda l=nome_legenda, d=data_curta, imgs=list(fotos), p=pausa_seg, g=grupo: whatsapp_sender.enviar_loja(
+            lambda l=nome_legenda, d=data_curta, imgs=list(fotos), p=pausa_efetiva, g=grupo: whatsapp_sender.enviar_loja(
                 self.browser.page_whats, l, d, imgs, pausa_segundos=p, grupo_esperado=g
             )
         )
@@ -2631,9 +3224,6 @@ class RoboInterface:
         grupo = opcoes["grupo"]
         simulacao = opcoes["simulacao"]
         revisar_antes = opcoes["revisar_antes"]
-        usar_ia = opcoes["usar_ia"]
-        tipos_ia = opcoes.get("tipos_ia", {"GIRO", "ANTES", "APOS", "OUTRO"})
-        nivel_rigor = opcoes["nivel_rigor"]
         tipos_ativos = opcoes["tipos_ativos"]
         pausa_seg = opcoes["pausa_seg"]
         max_pag = opcoes["max_pag"]
@@ -2662,9 +3252,14 @@ class RoboInterface:
                     "Você pode usar outros programas normalmente (apenas não minimize o navegador do robô)."
                 )
             else:
+                ia_resumo = (
+                    f"ON ({','.join(sorted(self.live_tipos_ia))})/{self.live_nivel_rigor}"
+                    if self.live_usar_ia and self.live_tipos_ia
+                    else "OFF"
+                )
                 self._log(
-                    f"[SISTEMA] Iniciando coleta (Destino='{grupo}' | Tipos={','.join(sorted(tipos_ativos))} | "
-                    f"IA={'ON/' + nivel_rigor if usar_ia else 'OFF'} | Modo={modo_str})..."
+                    f"[SISTEMA] Iniciando coleta (Destino='{grupo}' | Coletar={','.join(sorted(tipos_ativos))} | "
+                    f"IA={ia_resumo} | Modo={modo_str})..."
                 )
                 cards = self._coletar_todas_paginas(max_pag)
                 if not self._aguardar_se_pausado():
@@ -2752,9 +3347,14 @@ class RoboInterface:
                         self._log(f"   [ERRO DOWNLOAD] Foto {idx}: {e}")
                         continue
 
-                    if usar_ia and f_item["tipo"] in tipos_ia:
-                        ok, motivo = ai_validator.analisar_foto(arq, f_item["tipo"], nivel_rigor=nivel_rigor)
-                    elif usar_ia:
+                    # Lê configuração de IA em TEMPO REAL a cada foto
+                    usar_ia_agora = self.live_usar_ia
+                    tipos_ia_agora = self.live_tipos_ia
+                    rigor_agora = self.live_nivel_rigor
+
+                    if usar_ia_agora and (f_item["tipo"] in tipos_ia_agora):
+                        ok, motivo = ai_validator.analisar_foto(arq, f_item["tipo"], nivel_rigor=rigor_agora)
+                    elif usar_ia_agora:
                         ok, motivo = True, f"Aprovada direto ({f_item['tipo']} fora da análise IA)"
                     else:
                         ok, motivo = True, "IA desativada pelo usuário"
@@ -2860,12 +3460,15 @@ class RoboInterface:
             sessao_http.close()
             self.running = False
             self.paused = False
+            navegador_ok = self.browser.verificar_navegador_ativo()
+            self.navegador_aberto = navegador_ok
             self._atualizar_badge_fila()
             self._ui_safe(lambda: self.btn_abrir.configure(state="normal"))
-            self._ui_safe(lambda: self.btn_iniciar.configure(state="normal"))
+            self._ui_safe(lambda ok=navegador_ok: self.btn_iniciar.configure(state="normal" if ok else "disabled"))
             self._ui_safe(lambda: self.btn_ler_grupo.configure(state="normal"))
             self._ui_safe(lambda: self.btn_limpar_hist.configure(state="normal"))
             self._ui_safe(lambda: self.btn_apagar_enviadas.configure(state="normal"))
+            self._ui_safe(lambda: self.btn_apagar_reprovadas.configure(state="normal"))
             self._ui_safe(lambda: self.btn_pausar.configure(state="disabled", text="⏸  Pausar"))
             self._ui_safe(lambda: self.btn_parar.configure(state="disabled"))
 
